@@ -34,6 +34,8 @@ import difflib
 import requests
 from datetime import datetime
 
+from bill_identity import normalize_bill_number, same_session, session_years
+
 # ============== Configuration ==============
 
 OPENSTATES_API_KEY = os.environ.get("OPENSTATES_API_KEY")
@@ -105,15 +107,6 @@ BILL_NUMBER_RE = re.compile(r"\b(?!FY)([A-Z]{1,3}\.?\s*\d+(?:\s*S\d+)?)\b", re.I
 
 class RateLimitExhaustedError(RuntimeError):
     """Raised when OpenStates continues returning 429 after retries."""
-
-
-def normalize_bill_number(value):
-    """Normalize bill numbers across spacing and leading-zero variants."""
-    if not value:
-        return None
-
-    value = re.sub(r"\s+", "", value).replace(".", "").upper()
-    return re.sub(r"([A-Z]+)0+(\d)", r"\1\2", value)
 
 
 def normalize_text(value):
@@ -225,7 +218,7 @@ def classify_stage(actions):
     return stage
 
 
-def search_bill_on_openstates(state_name, bill_number, title=""):
+def search_bill_on_openstates(state_name, bill_number, title="", state=None, session_name=None):
     """
     Search for a bill by state + identifier on OpenStates.
     Returns the bill detail with actions, or None.
@@ -250,6 +243,15 @@ def search_bill_on_openstates(state_name, bill_number, title=""):
     for result in data["results"]:
         result_norm = normalize_bill_number(result.get("identifier", ""))
         if target_norm and result_norm != target_norm:
+            continue
+        # A reused number from another session is a different bill. Skip it
+        # when both sessions carry years and they don't overlap.
+        result_session = result.get("session", "")
+        if (
+            session_years(session_name, state)
+            and session_years(result_session, state)
+            and not same_session(state, session_name, result_session)
+        ):
             continue
 
         ratio, overlap = title_similarity_score(title, result.get("title", ""))
@@ -323,7 +325,7 @@ def main():
 
     # Fetch bills to refresh
     query = supabase.table("processed_bills") \
-        .select("id, bill_id, state, bill_number, title, status, last_action, last_action_date, confidence_score, legiscan_url")
+        .select("id, bill_id, state, bill_number, session_name, title, status, last_action, last_action_date, confidence_score, legiscan_url")
 
     if not args.all:
         query = query.gt("confidence_score", 0)
@@ -366,7 +368,13 @@ def main():
 
         try:
             # Search for the bill on OpenStates by state + bill number
-            detail = search_bill_on_openstates(state_name, bn, bill.get("title", ""))
+            detail = search_bill_on_openstates(
+                state_name,
+                bn,
+                bill.get("title", ""),
+                state=state,
+                session_name=bill.get("session_name"),
+            )
 
             if not detail:
                 print("not found on OpenStates")

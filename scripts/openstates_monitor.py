@@ -36,7 +36,9 @@ import hashlib
 import argparse
 import time
 import requests
-from datetime import datetime
+from datetime import datetime, timezone
+
+from bill_identity import ProcessedBills
 
 # ============== Configuration ==============
 
@@ -93,8 +95,12 @@ STATE_ABBR = {
 # Reverse mapping: abbreviation -> jurisdiction name
 ABBR_TO_STATE = {v: k for k, v in STATE_ABBR.items()}
 
-# Target session year
-TARGET_SESSION_YEAR = 2026
+# Target session year: the current year unless TARGET_SESSION_YEAR is set.
+# Searches reach back to January of the previous year, which keeps two-year
+# sessions and bills prefiled late in the year in view.
+TARGET_SESSION_YEAR = int(
+    os.environ.get("TARGET_SESSION_YEAR") or datetime.now(timezone.utc).year
+)
 
 
 # ============== OpenStates API ==============
@@ -437,34 +443,35 @@ def get_supabase_client():
     return create_client(url, key)
 
 
-def get_processed_bill_keys(supabase):
+def get_processed_bills(supabase):
     """
-    Get set of already-processed bill dedup keys (state + bill_number).
+    Load every processed bill into a session-aware index.
 
-    Using state+bill_number instead of bill_id since OpenStates IDs
-    This prevents duplicates when re-running.
+    A bill is already processed when its OpenStates-derived bill_id is
+    stored, or when a row with the same state and normalized number comes
+    from the same session (see bill_identity.same_session). Pages are read
+    in bill_id order; unordered range reads can skip rows between pages.
     """
+    processed = ProcessedBills()
     try:
-        all_keys = set()
         page_size = 1000
         offset = 0
         while True:
             result = (
                 supabase.table("processed_bills")
-                .select("state, bill_number")
+                .select("bill_id, state, bill_number, session_name")
+                .order("bill_id")
                 .range(offset, offset + page_size - 1)
                 .execute()
             )
-            for r in result.data:
-                key = f"{r['state']}:{r['bill_number'].replace(' ', '')}"
-                all_keys.add(key)
+            for row in result.data:
+                processed.add(row)
             if len(result.data) < page_size:
                 break
             offset += page_size
-        return all_keys
     except Exception as e:
         print(f"Warning: Could not fetch processed bills: {e}")
-        return set()
+    return processed
 
 
 def save_processed_bill(supabase, bill_data, matched_query):
@@ -500,13 +507,13 @@ def run_search_scan(supabase, states, queries, dry_run):
 
     Returns (new_bills, stats).
     """
-    processed_keys = get_processed_bill_keys(supabase)
-    print(f"Previously processed: {len(processed_keys)} bills")
+    processed = get_processed_bills(supabase)
+    print(f"Previously processed: {len(processed)} bills")
     print()
 
     skipped_processed = 0
     skipped_irrelevant = 0
-    candidate_bills = {}  # dedup_key -> (normalized_bill, matched_query)
+    candidate_bills = {}  # bill_id -> (normalized_bill, matched_query)
 
     for qi, query in enumerate(queries):
         print(f"Searching: '{query}'")
@@ -519,9 +526,8 @@ def run_search_scan(supabase, states, queries, dry_run):
 
                 for os_bill in results:
                     normalized = normalize_bill(os_bill)
-                    dedup_key = f"{normalized['state']}:{normalized['bill_number'].replace(' ', '')}"
 
-                    if dedup_key in processed_keys:
+                    if processed.contains(normalized):
                         skipped_processed += 1
                         continue
 
@@ -529,7 +535,7 @@ def run_search_scan(supabase, states, queries, dry_run):
                         skipped_irrelevant += 1
                         continue
 
-                    candidate_bills[dedup_key] = (normalized, query)
+                    candidate_bills[normalized["bill_id"]] = (normalized, query)
 
                 # Delay between states within a query
                 if si < len(states) - 1:
@@ -540,9 +546,8 @@ def run_search_scan(supabase, states, queries, dry_run):
 
             for os_bill in results:
                 normalized = normalize_bill(os_bill)
-                dedup_key = f"{normalized['state']}:{normalized['bill_number'].replace(' ', '')}"
 
-                if dedup_key in processed_keys:
+                if processed.contains(normalized):
                     skipped_processed += 1
                     continue
 
@@ -550,7 +555,7 @@ def run_search_scan(supabase, states, queries, dry_run):
                     skipped_irrelevant += 1
                     continue
 
-                candidate_bills[dedup_key] = (normalized, query)
+                candidate_bills[normalized["bill_id"]] = (normalized, query)
 
         # Delay between queries (free tier: 10 req/min)
         if qi < len(queries) - 1:

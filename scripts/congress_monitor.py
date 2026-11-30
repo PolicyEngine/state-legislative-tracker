@@ -272,7 +272,22 @@ def build_row(seed, bill):
 # auto_triage.py scores them for modelability (curated seeds keep their own
 # score and are skipped by triage). Title is the cheap prefilter (available on
 # the list endpoint); the per-bill detail fetch only happens for matches.
-DISCOVERY_CURRENT_CONGRESS = 119
+def current_congress(today=None):
+    """Number of the Congress sitting on `today` (UTC date).
+
+    A Congress begins at noon on January 3 of an odd year: the 119th runs
+    January 3, 2025 to January 3, 2027, and the 120th from then on.
+    """
+    today = today or datetime.now(timezone.utc).date()
+    year = today.year
+    if year % 2 == 1 and (today.month, today.day) < (1, 3):
+        year -= 1
+    return (year - 1789) // 2 + 1
+
+
+DISCOVERY_CURRENT_CONGRESS = int(
+    os.environ.get("DISCOVERY_CURRENT_CONGRESS") or current_congress()
+)
 
 # Loose by design: title is only a prefilter, auto_triage.py is the precision
 # layer that scores modelability. Bare "taxpayer"/"wage" are omitted — they
