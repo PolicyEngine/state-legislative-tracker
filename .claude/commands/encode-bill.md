@@ -7,6 +7,16 @@ This is the database-integrated version of `/score-bill`. Results are stored in 
 ## Arguments
 - `$ARGUMENTS` - State and bill number (e.g., "UT SB60", "SC H3492")
 
+## Research ID
+
+Every `{state}-{bill}` below means the bill's **research ID**. Bills from sessions that started before 2027 use `{state}-{bill}` (e.g. `ut-sb60`). From the 2027 sessions on, bill numbers repeat across sessions, so the ID adds the session's first year: `{state}-{bill}-{year}` (e.g. `va-hb979-2027`). Compute it from the bill's `processed_bills.session_name`, never by hand:
+
+```bash
+python3 -c "import sys; sys.path.insert(0, 'scripts'); from bill_identity import research_id; print(research_id('VA', 'HB 979', '2027'))"
+```
+
+When the bill came from `processed_bills`, also set `research.legiscan_bill_id` to its `bill_id`, so triage matches the research row to that exact bill.
+
 ## Phase 0: Check Database First
 
 **BEFORE doing any research**, check if this bill already exists in the database:

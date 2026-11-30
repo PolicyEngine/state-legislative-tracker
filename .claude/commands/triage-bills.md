@@ -30,7 +30,7 @@ encoded_research_ids = {r["id"] for r in encoded.data}
 
 # Get unscored, non-skipped bills
 query = supabase.table("processed_bills") \
-    .select("bill_id, state, bill_number, title, description, status, last_action, last_action_date, legiscan_url, matched_query") \
+    .select("bill_id, state, bill_number, session_name, title, description, status, last_action, last_action_date, legiscan_url, matched_query") \
     .eq("confidence_score", 0) \
     .is_("skipped_reason", "null")
 
@@ -39,15 +39,13 @@ query = supabase.table("processed_bills") \
 
 result = query.order("state, bill_number").execute()
 
-# Filter out already-encoded bills (check both bill_id FK and research ID pattern)
-def is_encoded(b):
-    if b["bill_id"] in encoded_legiscan_ids:
-        return True
-    # Match by research ID convention: "{state}-{bill_number}" e.g. "ga-sb168"
-    research_id = f"{b['state'].lower()}-{b['bill_number'].lower().replace(' ', '')}"
-    return research_id in encoded_research_ids
+# Filter out already-encoded bills: the bill_id FK, or the session-aware
+# research ID ("ga-sb168" before 2027, "va-hb979-2027" from 2027 on)
+import sys
+sys.path.insert(0, "scripts")
+from bill_identity import is_encoded
 
-bills = [b for b in result.data if not is_encoded(b)]
+bills = [b for b in result.data if not is_encoded(b, encoded_legiscan_ids, encoded_research_ids)]
 
 print(json.dumps(bills, indent=2))
 print(f"\n--- {len(bills)} unscored bills ---")
@@ -206,7 +204,7 @@ supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
 
 # Get ALL scored, non-skipped bills for this state
 result = supabase.table("processed_bills") \
-    .select("bill_id, state, bill_number, title, status, last_action, last_action_date, legiscan_url, matched_query, confidence_score, reform_type, scoring_reasoning") \
+    .select("bill_id, state, bill_number, session_name, title, status, last_action, last_action_date, legiscan_url, matched_query, confidence_score, reform_type, scoring_reasoning") \
     .eq("state", "GA") \
     .gt("confidence_score", 0) \
     .is_("skipped_reason", "null") \
@@ -222,9 +220,15 @@ encoded = supabase.table("research") \
 encoded_by_legiscan_id = {r["legiscan_bill_id"]: r for r in encoded.data if r.get("legiscan_bill_id")}
 encoded_by_id = {r["id"]: r for r in encoded.data}
 
+import sys
+sys.path.insert(0, "scripts")
+from bill_identity import research_id
+
 # Attach encoded status to each bill
 for bill in result.data:
-    research = encoded_by_legiscan_id.get(bill["bill_id"]) or encoded_by_id.get(f"{bill['state'].lower()}-{bill['bill_number'].lower().replace(' ', '')}")
+    research = encoded_by_legiscan_id.get(bill["bill_id"]) or encoded_by_id.get(
+        research_id(bill["state"], bill["bill_number"], bill.get("session_name"))
+    )
     bill["encoded"] = research is not None
     bill["encode_status"] = research["status"] if research else None
 
