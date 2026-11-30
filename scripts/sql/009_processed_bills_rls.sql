@@ -3,56 +3,62 @@
 -- The app reads this table with the anon key. The monitors and triage write
 -- with the service key, which bypasses RLS. Safe to run more than once.
 -- ============================================================================
-ALTER TABLE processed_bills ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Public read processed_bills" ON processed_bills;
-CREATE POLICY "Public read processed_bills" ON processed_bills
-  FOR SELECT USING (true);
-
-DROP POLICY IF EXISTS "Service write processed_bills" ON processed_bills;
-CREATE POLICY "Service write processed_bills" ON processed_bills
-  FOR ALL USING (auth.role() = 'service_role');
-
--- Without a write grant, no other policy on this table can admit a write. RLS
--- doesn't cover TRUNCATE, so this revoke is its only guard. REVOKE ALL also
--- covers PUBLIC and privileges newer Postgres versions add (17's MAINTAIN).
-REVOKE ALL ON processed_bills FROM PUBLIC, anon, authenticated;
-GRANT SELECT ON processed_bills TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON processed_bills TO service_role;
-
--- The same for the sequences the table owns (serial or identity), whatever the
--- column. A sequence the table doesn't own may number another table's rows,
--- so this file leaves it alone.
-DO $$
+-- Apply the policy and grant changes as one statement, even in autocommit.
+DO $migration$
 DECLARE
   seq regclass;
+  dependent regclass;
+  read_grants text[];
+  read_grant text;
 BEGIN
+  ALTER TABLE public.processed_bills ENABLE ROW LEVEL SECURITY;
+
+  DROP POLICY IF EXISTS "Public read processed_bills" ON public.processed_bills;
+  CREATE POLICY "Public read processed_bills" ON public.processed_bills
+    FOR SELECT USING (true);
+
+  DROP POLICY IF EXISTS "Service write processed_bills" ON public.processed_bills;
+  CREATE POLICY "Service write processed_bills" ON public.processed_bills
+    FOR ALL TO service_role USING (true);
+
+  -- Keep other policies in place. These restrictions still deny writes to
+  -- the API's reader roles if a permissive policy and a write grant coexist.
+  DROP POLICY IF EXISTS "Deny public insert on processed_bills" ON public.processed_bills;
+  CREATE POLICY "Deny public insert on processed_bills" ON public.processed_bills
+    AS RESTRICTIVE FOR INSERT TO anon, authenticated WITH CHECK (false);
+
+  DROP POLICY IF EXISTS "Deny public update on processed_bills" ON public.processed_bills;
+  CREATE POLICY "Deny public update on processed_bills" ON public.processed_bills
+    AS RESTRICTIVE FOR UPDATE TO anon, authenticated USING (false);
+
+  DROP POLICY IF EXISTS "Deny public delete on processed_bills" ON public.processed_bills;
+  CREATE POLICY "Deny public delete on processed_bills" ON public.processed_bills
+    AS RESTRICTIVE FOR DELETE TO anon, authenticated USING (false);
+
+  -- RLS doesn't cover TRUNCATE. REVOKE ALL also covers corresponding column
+  -- grants and privileges newer Postgres versions add (17's MAINTAIN).
+  REVOKE ALL ON public.processed_bills FROM PUBLIC, anon, authenticated;
+  GRANT SELECT ON public.processed_bills TO anon, authenticated;
+  GRANT SELECT, INSERT, UPDATE, DELETE ON public.processed_bills TO service_role;
+
+  -- A sequence the table doesn't own may number another table's rows.
   FOR seq IN
     SELECT d.objid::regclass
     FROM pg_depend AS d
     JOIN pg_class AS s ON s.oid = d.objid AND s.relkind = 'S'
     WHERE d.classid = 'pg_class'::regclass
       AND d.refclassid = 'pg_class'::regclass
-      AND d.refobjid = 'processed_bills'::regclass
+      AND d.refobjid = 'public.processed_bills'::regclass
       AND d.deptype IN ('a', 'i')
   LOOP
     EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC, anon, authenticated', seq);
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO service_role', seq);
   END LOOP;
-END
-$$;
 
--- A view writes its tables with its owner's privileges, and these policies
--- don't bind the table's owner, so a write grant on an updatable view that
--- owner holds would let anon write this table. On every view built on
--- processed_bills, directly or through other views, anon and authenticated
--- keep SELECT and nothing else. CREATE OR REPLACE VIEW keeps these grants. A
--- view created later, or dropped and created again, takes its creator's
--- default privileges, so run this file again after either.
-DO $$
-DECLARE
-  dependent regclass;
-BEGIN
+  -- Ordinary views can write with their owner's privileges. Remove the API
+  -- reader roles' write grants on direct and nested views, and retain their
+  -- and service_role's existing read access. New or recreated views receive
+  -- their creator's default privileges, so run this migration again then.
   FOR dependent IN
     WITH RECURSIVE dependents AS (
       SELECT r.ev_class AS oid
@@ -61,7 +67,7 @@ BEGIN
       JOIN pg_class AS v ON v.oid = r.ev_class AND v.relkind = 'v'
       WHERE d.classid = 'pg_rewrite'::regclass
         AND d.refclassid = 'pg_class'::regclass
-        AND d.refobjid = 'processed_bills'::regclass
+        AND d.refobjid = 'public.processed_bills'::regclass
       UNION
       SELECT r.ev_class
       FROM dependents AS p
@@ -73,8 +79,28 @@ BEGIN
     )
     SELECT oid::regclass FROM dependents
   LOOP
+    -- Capture SELECT before revoking it, including access via PUBLIC and
+    -- access limited to specific columns.
+    SELECT array_agg(format('GRANT SELECT%s ON %s TO %I', columns, dependent, reader))
+      INTO read_grants
+    FROM (
+      SELECT reader, CASE
+        WHEN has_table_privilege(reader, dependent::oid, 'SELECT') THEN ''
+        ELSE (
+          SELECT ' (' || string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum) || ')'
+          FROM pg_attribute AS a
+          WHERE a.attrelid = dependent AND a.attnum > 0 AND NOT a.attisdropped
+            AND has_column_privilege(reader, dependent::oid, a.attnum, 'SELECT')
+        )
+      END AS columns
+      FROM (VALUES ('anon'::name), ('authenticated'), ('service_role')) AS readers(reader)
+    ) AS reads
+    WHERE columns IS NOT NULL;
+
     EXECUTE format('REVOKE ALL ON %s FROM PUBLIC, anon, authenticated', dependent);
-    EXECUTE format('GRANT SELECT ON %s TO anon, authenticated, service_role', dependent);
+    FOREACH read_grant IN ARRAY coalesce(read_grants, ARRAY[]::text[]) LOOP
+      EXECUTE read_grant;
+    END LOOP;
   END LOOP;
 END
-$$;
+$migration$;

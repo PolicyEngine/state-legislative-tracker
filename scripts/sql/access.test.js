@@ -9,11 +9,12 @@
 // - it holds SELECT on processed_bills and no other privilege on the table or
 //   any of its columns, and none on the sequences the table owns, so it can't
 //   insert, update, delete or truncate;
-// - it holds SELECT and nothing else on every view built on processed_bills,
-//   directly or through other views, so it can't write the table through one;
+// - it keeps its existing SELECT access to views built on processed_bills,
+//   directly or through other views, and can't write the table through them;
 // - a stray insert, update or delete grant still changes no rows, and an
 //   insert still fails. RLS doesn't cover TRUNCATE, so the revoke is its only
-//   guard;
+//   guard. The INSERT, UPDATE and DELETE restrictions also apply when an open
+//   policy exists;
 // - with an open policy, or an open policy and a PUBLIC grant of everything,
 //   already on the table, the migration still closes writes and leaves the
 //   privileges above.
@@ -441,8 +442,11 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       expect(violations(report(closed).filter((check) => check.role === role))).toEqual([]);
     });
 
-    it("changes nothing with a stray insert, update or delete grant", () => {
-      const grant = `grant insert, update, delete on processed_bills to ${role}`;
+    it.each([
+      ["no other policy", ""],
+      ["an existing permissive policy", 'create policy "Open" on processed_bills for all using (true)'],
+    ])("changes nothing with a stray write grant and %s", (_, policy) => {
+      const grant = `${policy}; ${migrationSql} grant insert, update, delete on processed_bills to ${role}`;
       expect(asRole(role, changed(writes.update), grant)).toBe("0");
       expect(asRole(role, changed(writes.delete), grant)).toBe("0");
       // A LegiScan id, an OpenStates id and a congress.gov id.
@@ -471,6 +475,30 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       const checks = report(setup).filter((check) => check.role === role || check.role === "public");
       expect(violations(checks)).toEqual([]);
     });
+  });
+
+  it("preserves view reads without opening private views or columns", () => {
+    const setup = `
+      create view limited_bills as select bill_id, title from processed_bills;
+      revoke all on limited_bills from anon, authenticated, service_role;
+      grant select (bill_id) on limited_bills to public;
+      grant select on limited_bills to authenticated;
+      create view internal_bills as select * from limited_bills;
+      revoke all on internal_bills from anon, authenticated, service_role;
+      ${migrationSql}`;
+    const privileges = `
+      select role, has_table_privilege(role, 'internal_bills', 'SELECT'),
+        has_table_privilege(role, 'limited_bills', 'SELECT'),
+        has_column_privilege(role, 'limited_bills', 'bill_id', 'SELECT'),
+        has_column_privilege(role, 'limited_bills', 'title', 'SELECT')
+      from (values ('anon'::name), ('authenticated'), ('public'), ('service_role')) as roles(role)
+      order by role`;
+    expect(asOwner(privileges, setup).split("\n")).toEqual([
+      "anon|f|f|t|f",
+      "authenticated|f|t|t|t",
+      "public|f|f|f|f",
+      "service_role|f|f|t|f",
+    ]);
   });
 
   it("leaves PUBLIC no privilege on processed_bills, its columns, its sequences or its views", () => {
@@ -511,7 +539,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     expect(asRole("service_role", changed("delete from processed_bills where id = 1"), setup)).toBe("1");
   });
 
-  it("keeps row level security on every table and only these two policies here", () => {
+  it("keeps row level security on every table and installs the expected policies", () => {
     expect(
       psql(
         url,
@@ -521,7 +549,13 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     ).toBe("0");
     expect(
       psql(url, "select policyname from pg_policies where tablename = 'processed_bills' order by 1").split("\n"),
-    ).toEqual(["Public read processed_bills", "Service write processed_bills"]);
+    ).toEqual([
+      "Deny public delete on processed_bills",
+      "Deny public insert on processed_bills",
+      "Deny public update on processed_bills",
+      "Public read processed_bills",
+      "Service write processed_bills",
+    ]);
   });
 
   it("can run again", () => {

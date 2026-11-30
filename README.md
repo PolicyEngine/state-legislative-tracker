@@ -129,6 +129,13 @@ from pg_policies
 where schemaname = 'public' and tablename = 'processed_bills';
 ```
 
+Check whether existing restrictive `SELECT` or `ALL` policies will filter the
+bill feed for `anon` or `authenticated`. Verify that the writers use the
+Supabase service key before applying 009. The migration preserves existing
+read access to dependent views for `anon`, `authenticated` and `service_role`,
+including column-level access. Run it again after creating or recreating a
+dependent view to remove write privileges supplied by default grants.
+
 ## Deployment
 
 - **Frontend**: Modal (auto-deploys from `main` via GitHub Actions)
