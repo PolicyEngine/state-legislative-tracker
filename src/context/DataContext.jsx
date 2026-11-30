@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
+import { parseResearchId } from '../lib/researchId';
 import { getDescription } from '../data/analysisDescriptions';
 
 const DataContext = createContext(null);
@@ -161,8 +162,8 @@ function extractBillNumber(id, title) {
     const cleanTitle = title.split(/[:(]/)[0].trim();
     if (cleanTitle.length <= 40) return cleanTitle;
   }
-  const parts = id.split('-');
-  if (parts.length >= 2) return parts.slice(1).join('-').toUpperCase();
+  const parsed = parseResearchId(id);
+  if (parsed) return parsed.billParts.join('-').toUpperCase();
   return id.toUpperCase();
 }
 

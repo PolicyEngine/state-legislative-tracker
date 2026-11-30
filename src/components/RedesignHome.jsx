@@ -5,6 +5,7 @@ import { useProcessedBills, StageBadge, BillActionModal, AnalysisRequestModal } 
 import { stateData } from "../data/states";
 import { colors, typography, spacing } from "../designTokens";
 import { BASE_PATH } from "../lib/basePath";
+import { researchBillKey } from "../lib/researchId";
 
 // ============== Helpers ==============
 
@@ -164,11 +165,9 @@ export default function RedesignHome({ initialJurisdictionFilter }) {
     const lookup = {};
     for (const r of research) {
       if (r.type !== "bill" || r.status === "in_review") continue;
-      const parts = r.id.split("-");
-      if (parts.length < 2) continue;
-      const state = parts[0].toUpperCase();
-      const num = parts.slice(1).join("").toUpperCase();
-      lookup[`${state}:${num}`] = { researchId: r.id, state };
+      const key = researchBillKey(r.id);
+      if (!key) continue;
+      lookup[key] = { researchId: r.id, state: key.split(":")[0] };
     }
     return lookup;
   }, [research]);
@@ -212,11 +211,9 @@ export default function RedesignHome({ initialJurisdictionFilter }) {
   // Prefers the processed_bills join, falls back to every year mentioned in
   // session_name / last_action_date / date (NY-style biennial sessions contain two years).
   const billLegislativeYears = useCallback((researchItem) => {
-    const parts = researchItem.id.split("-");
-    if (parts.length >= 2) {
-      const state = parts[0].toUpperCase();
-      const num = parts.slice(1).join("").toUpperCase();
-      const joined = billMetaByKey.get(`${state}:${num}`);
+    const key = researchBillKey(researchItem.id);
+    if (key) {
+      const joined = billMetaByKey.get(key);
       if (joined?.year != null) return [joined.year];
     }
     return [
@@ -292,8 +289,7 @@ export default function RedesignHome({ initialJurisdictionFilter }) {
         return years.some((y) => sessionYears.has(y));
       })
       .map((r) => {
-        const parts = r.id.split("-");
-        const key = parts.length >= 2 ? `${parts[0].toUpperCase()}:${parts.slice(1).join("").toUpperCase()}` : null;
+        const key = researchBillKey(r.id);
         return {
           ...r,
           impact: reformImpacts[r.id] || null,

@@ -4,6 +4,7 @@ import { supabase } from "../lib/supabase";
 import { useData } from "../context/DataContext";
 import { colors, typography, spacing } from "../designTokens";
 import { ALL_YEARS, matchesSessionScope, matchesYearFilter } from "../lib/sessionFilters";
+import { researchBillKey } from "../lib/researchId";
 
 const REQUEST_API_PATH = "/api/bill-analysis-request";
 const MAILCHIMP_SUBSCRIBE_URL =
@@ -390,13 +391,10 @@ export function RecentActivitySidebar({ onStateSelect, onBillSelect }) {
     const lookup = {};
     for (const r of research) {
       if (r.type === "bill" && r.status !== "in_review") {
-        const parts = r.id.split("-");
-        if (parts.length >= 2) {
-          const state = parts[0].toUpperCase();
-          const num = parts.slice(1).join("").toUpperCase();
-          const key = `${state}:${num}`;
+        const key = researchBillKey(r.id);
+        if (key) {
           ids.add(key);
-          lookup[key] = { researchId: r.id, state };
+          lookup[key] = { researchId: r.id, state: key.split(":")[0] };
         }
       }
     }
@@ -1097,12 +1095,8 @@ export function StateBillActivity({ stateAbbr, onBillSelect, sessionYearSet = nu
     const ids = new Set();
     for (const r of research) {
       if (r.type === "bill" && r.status !== "in_review") {
-        const parts = r.id.split("-");
-        if (parts.length >= 2) {
-          const state = parts[0].toUpperCase();
-          const num = parts.slice(1).join("").toUpperCase();
-          ids.add(`${state}:${num}`);
-        }
+        const key = researchBillKey(r.id);
+        if (key) ids.add(key);
       }
     }
     return ids;
