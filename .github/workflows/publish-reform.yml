@@ -88,7 +88,7 @@ jobs:
         # flat_rate). Install data first, then upgrade the model — the same
         # current-model pairing the hosted API scores against.
         run: |
-          pip install policyengine-us-data supabase numpy pyyaml python-dotenv huggingface_hub
+          pip install policyengine-us-data supabase numpy pyyaml python-dotenv huggingface_hub modal
           pip install --upgrade policyengine-us
           python -c 'from importlib.metadata import version; print("model", version("policyengine-us"), "/ data", version("policyengine-us-data"))'
 
@@ -144,11 +144,16 @@ jobs:
 
       - name: Compute impacts
         env:
-          # State datasets (states/XX.h5) come from the public, ungated
+          # A new state reform scores on the ACS local-area release: its
+          # state's slice comes from a Modal Volume (checked against the SHA-256
+          # pinned in scripts/data/), hence the Modal token. The legacy state
+          # files (states/XX.h5) come from the public, ungated
           # policyengine/policyengine-us-data Hugging Face repo, and the
           # national default from the public, ungated populace-us dataset, so
-          # the download needs no Hugging Face token. If either is ever gated,
-          # use a Trusted Publishers OIDC exchange, not a stored token.
+          # those downloads need no Hugging Face token. If either is ever
+          # gated, use a Trusted Publishers OIDC exchange, not a stored token.
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           REFORM_ID: ${{ inputs.id }}
         run: |
           python scripts/compute_impacts.py \

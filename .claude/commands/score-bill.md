@@ -163,15 +163,15 @@ python scripts/compute_impacts.py
 This will:
 - Create policy via PolicyEngine API (`/us/policy`)
 - Poll for economy-wide impacts (`/us/economy/{id}/over/2`) - takes 1-3 minutes
-- Download **state-specific dataset** from Hugging Face (`policyengine/policyengine-us-data`)
-- Compute district-level impacts via Microsimulation using `{STATE}.h5`
+- Pick the state dataset: a new score uses the state's slice of the Microcosm ACS local-area release (the dataset App v3's state reports run on), fetched from a Modal Volume; a bill that already has a score (the 2026 analyses) keeps the `states/{STATE}.h5` files it was computed on, from Hugging Face (`policyengine/policyengine-us-data`)
+- Compute district-level impacts via Microsimulation on that dataset
 - Save results to `src/data/reformImpacts.json`
 
 **Data Sources:**
 | Impact Type | Source | Dataset |
 |-------------|--------|---------|
 | Statewide (budget, poverty, deciles) | PolicyEngine API | Enhanced CPS (remote) |
-| District-level | Local Microsimulation | `states/{STATE}.h5` from HuggingFace |
+| District-level | Local Microsimulation | New scores: ACS local-area slice `766b7c7/{STATE}.h5` (Modal); 2026 scores: `states/{STATE}.h5` (Hugging Face) |
 
 Monitor output for:
 ```
@@ -302,13 +302,12 @@ AL=1, AK=2, AZ=4, AR=5, CA=6, CO=8, CT=9, DE=10, FL=12, GA=13, HI=15, ID=16, IL=
 
 ### Requirements
 - `policyengine-us` - For local microsimulation
-- `huggingface_hub` - For downloading state datasets (no fallback to national dataset)
+- `modal` and Modal credentials - For the ACS local-area state slices (new scores)
+- `huggingface_hub` - For the 2026 scores' state datasets (no fallback to national dataset)
 
 ### State Datasets
-State-specific datasets with congressional district geocoding:
-```
-https://huggingface.co/policyengine/policyengine-us-data/tree/main/states
-```
-Files: `{STATE}.h5` (e.g., `OK.h5`, `UT.h5`, `CA.h5`)
-- Downloaded automatically and cached in `~/.cache/huggingface/`
-- Required for district-level impacts (no fallback to national data)
+`compute_impacts.py` picks one per reform (`choose_state_dataset`); `--state-dataset` or `TRACKER_STATE_DATASET` overrides it.
+
+- **New scores** (`acs-local-766b7c7`): each state's slice of the Microcosm ACS local-area release `populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z`, the dataset policyengine.py runs state regions on, with 119th Congress districts. Slices are fetched from the `cpid-populace-slices` Modal Volume, checked against the SHA-256s in `scripts/data/acs_local_766b7c7_slices.json`, and cached in `~/.cache/policyengine-tracker/` (`TRACKER_DATASET_CACHE`).
+- **Stored scores** (`us-data-cd119`): `{STATE}.h5` from https://huggingface.co/policyengine/policyengine-us-data/tree/main/states (pinned revision), cached in `~/.cache/huggingface/`. The 2026 scores were computed on these files and stay on them, even when recomputed or extended by a year.
+- Both are required for district-level impacts (no fallback to national data).

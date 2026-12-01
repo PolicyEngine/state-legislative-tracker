@@ -9,6 +9,7 @@ import {
 import { buildHousehold } from "../../utils/householdBuilder";
 import { useData } from "../../context/DataContext";
 import { track } from "../../lib/analytics";
+import { datasetLabel } from "../../lib/datasetLabel";
 import HouseholdForm from "./HouseholdForm";
 import ResultsDisplay from "./ResultsDisplay";
 import AggregateImpacts from "./AggregateImpacts";
@@ -97,6 +98,7 @@ export default function ReformAnalyzer({ reformConfig, stateAbbr, bill }) {
 
   // Get pre-computed aggregate impacts (used for version gating + rendering)
   const aggregateImpacts = getImpact(reformConfig.id);
+  const dataset = datasetLabel(aggregateImpacts?.datasetName, aggregateImpacts?.datasetVersion);
 
   // Structural reforms (contrib paths, _use_reform) need a minimum API version.
   // Fail closed: disable while loading AND when version is too old.
@@ -429,8 +431,8 @@ export default function ReformAnalyzer({ reformConfig, stateAbbr, bill }) {
           {aggregateImpacts?.policyengineUsVersion && aggregateImpacts.policyengineUsVersion !== "unknown" && (
             <span style={{ marginLeft: spacing.sm }}>
               · <a href="https://github.com/PolicyEngine/policyengine-us" target="_blank" rel="noopener noreferrer" style={{ color: colors.primary[600], textDecoration: "none" }}>-us:v{aggregateImpacts.policyengineUsVersion}</a>
-              {aggregateImpacts.datasetVersion && (
-                <span style={{ marginLeft: spacing.xl }}><a href="https://github.com/PolicyEngine/policyengine-us-data" target="_blank" rel="noopener noreferrer" style={{ color: colors.primary[600], textDecoration: "none" }}>-us-data:v{aggregateImpacts.datasetVersion}</a></span>
+              {dataset && (
+                <span style={{ marginLeft: spacing.xl }}><a href={dataset.href} target="_blank" rel="noopener noreferrer" style={{ color: colors.primary[600], textDecoration: "none" }}>{dataset.text}</a></span>
               )}
               {aggregateImpacts.computedAt && (
                 <span style={{ marginLeft: spacing.xl }}>Computed on {new Date(aggregateImpacts.computedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span>

@@ -1,7 +1,7 @@
 """Tests for the state dataset sources and the district Congress tag in
 compute_impacts.py. No network, Supabase or microsimulation. Run with:
 
-    uv run --with numpy --with pyyaml --with python-dotenv --with pytest \
+    uv run --with numpy --with pandas --with pyyaml --with python-dotenv --with pytest \
         pytest scripts/test_compute_impacts_datasets.py
 """
 
@@ -92,9 +92,20 @@ def cd120_source(monkeypatch):
     )
 
 
-def test_default_source_is_the_119th_congress_us_data_files():
+def test_default_source_is_the_acs_local_area_slices():
     source = ci.state_dataset_source()
-    assert source["name"] == "us-data-cd119"
+    assert source["name"] == "acs-local-766b7c7"
+    assert source["dataset_name"] == "microcosm-us-2024-local"
+    assert source["district_congress"] == 119
+    assert source["modal_volume"] == "cpid-populace-slices"
+    assert source["filename"].format(state="TX") == "766b7c7/TX.h5"
+    assert ci.state_dataset_version(source) == (
+        "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
+    )
+
+
+def test_legacy_source_is_the_119th_congress_us_data_files():
+    source = ci.state_dataset_source("us-data-cd119")
     assert source["district_congress"] == 119
     assert source["repo_id"] == "policyengine/policyengine-us-data"
     assert source["filename"].format(state="TX") == "states/TX.h5"
@@ -209,3 +220,110 @@ def test_multi_year_write_replaces_the_root_revision_and_tags_the_year():
     notes = supabase.reform_impacts.upserts[-1]["model_notes"]
     assert notes["district_dataset_revision"] == "new"
     assert notes["impacts_by_year"]["2028"]["districtDatasetRevision"] == "new"
+
+
+# ---- Which dataset a reform scores on ------------------------------------
+
+
+def test_a_new_score_uses_the_acs_local_area_release():
+    source, why = ci.choose_state_dataset({"id": "ky-hb1-2027", "computed": False})
+    assert source["name"] == "acs-local-766b7c7"
+    assert why == "new score"
+
+
+def test_a_stored_2026_score_keeps_its_dataset():
+    # A recompute, or another year of a 2026 analysis, stays on its files.
+    for stored in ({"dataset_name": "policyengine-us-data"}, {"dataset_name": None}):
+        source, why = ci.choose_state_dataset({"id": "ks-hb2620", "computed": True, **stored})
+        assert source["name"] == "us-data-cd119"
+        assert "stored score" in why
+
+
+def test_a_stored_acs_local_score_stays_on_it():
+    source, _ = ci.choose_state_dataset(
+        {"id": "ky-hb1-2027", "computed": True, "dataset_name": "microcosm-us-2024-local"}
+    )
+    assert source["name"] == "acs-local-766b7c7"
+
+
+def test_an_explicit_choice_wins(monkeypatch):
+    new = {"id": "ky-hb1-2027", "computed": False}
+    assert ci.choose_state_dataset(new, "us-data-cd119")[0]["name"] == "us-data-cd119"
+    monkeypatch.setenv("TRACKER_STATE_DATASET", "us-data-cd119")
+    source, why = ci.choose_state_dataset(new)
+    assert source["name"] == "us-data-cd119"
+    assert why == "chosen explicitly"
+
+
+# ---- Fetching and opening an ACS local-area slice --------------------------
+
+
+def test_the_pinned_manifest_covers_every_state_and_dc():
+    manifest = ci.slice_manifest(ci.state_dataset_source())
+    assert len(manifest) == 51
+    assert all(len(entry["sha256"]) == 64 for entry in manifest.values())
+    assert sum(entry["households"] for entry in manifest.values()) == 1_586_908
+
+
+class _FakeVolume:
+    def __init__(self, data):
+        self.data, self.reads = data, []
+
+    def read_file(self, path):
+        self.reads.append(path)
+        yield self.data[: len(self.data) // 2]
+        yield self.data[len(self.data) // 2 :]
+
+
+def _fake_modal(monkeypatch, volume):
+    import types
+
+    modal = types.ModuleType("modal")
+    modal.Volume = types.SimpleNamespace(from_name=lambda name: volume)
+    monkeypatch.setitem(sys.modules, "modal", modal)
+
+
+def _sliced(monkeypatch, tmp_path, data):
+    import hashlib
+
+    monkeypatch.setattr(ci, "DATASET_CACHE", tmp_path)
+    monkeypatch.setattr(
+        ci, "slice_manifest", lambda source: {"KS": {"sha256": hashlib.sha256(data).hexdigest()}}
+    )
+    return ci.state_dataset_source()
+
+
+def test_a_slice_is_downloaded_once_and_checked(monkeypatch, tmp_path):
+    data = b"ks slice bytes"
+    source = _sliced(monkeypatch, tmp_path, data)
+    volume = _FakeVolume(data)
+    _fake_modal(monkeypatch, volume)
+    path = ci.get_state_dataset("ks", source)
+    assert Path(path).read_bytes() == data
+    assert volume.reads == ["766b7c7/KS.h5"]
+    # Cached: no second read.
+    assert ci.get_state_dataset("ks", source) == path
+    assert volume.reads == ["766b7c7/KS.h5"]
+
+
+def test_a_slice_that_differs_from_the_manifest_is_refused(monkeypatch, tmp_path):
+    source = _sliced(monkeypatch, tmp_path, b"the pinned bytes")
+    _fake_modal(monkeypatch, _FakeVolume(b"other bytes"))
+    with pytest.raises(ValueError, match="not the pinned"):
+        ci.get_state_dataset("ks", source)
+    assert list(tmp_path.rglob("*.h5")) == []
+    assert list(tmp_path.rglob("*.part")) == []
+
+
+def test_a_legacy_dataset_opens_as_its_path():
+    assert ci.open_state_dataset("/x/KS.h5", ci.state_dataset_source("us-data-cd119")) == "/x/KS.h5"
+
+
+def test_missing_parent_ids_become_unknown():
+    import pandas as pd
+
+    person = pd.DataFrame({"parent_1_id": [3.0, None], "parent_2_id": [None, None], "age": [9, 40]})
+    ci.fill_missing_parent_ids(person)
+    assert person["parent_1_id"].tolist() == [3, 0]
+    assert person["parent_2_id"].tolist() == [0, 0]
+    assert str(person["parent_1_id"].dtype) == "int64"

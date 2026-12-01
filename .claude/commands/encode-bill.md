@@ -608,7 +608,7 @@ VIEW IN SUPABASE:
 
 - `.env` file with SUPABASE_URL and SUPABASE_KEY
 - PolicyEngine-US installed (for district microsimulation)
-- HuggingFace Hub access (for state datasets)
+- Modal credentials (`modal token`, or MODAL_TOKEN_ID/MODAL_TOKEN_SECRET) for the ACS local-area state slices new scores use, and HuggingFace Hub access for the state datasets the 2026 scores were computed on
 - GitHub `bill-review` label exists on the repo (create with `gh label create bill-review` if missing)
 - `gh` CLI authenticated for PR creation
 
