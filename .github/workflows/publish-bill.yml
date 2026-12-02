@@ -10,14 +10,22 @@ jobs:
     if: github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'bill-review')
     runs-on: ubuntu-latest
     steps:
+      # The branch name comes from the PR, and this job holds secrets, so it
+      # reaches the shell and Python only through environment variables,
+      # never pasted into a script, and must be a plain research id.
       - name: Extract reform ID from branch name
         id: extract
+        env:
+          BRANCH: ${{ github.head_ref }}
         run: |
           # Branch name format: bill/{reform-id} (e.g., bill/ga-sb168)
-          BRANCH="${{ github.head_ref }}"
           REFORM_ID="${BRANCH#bill/}"
           if [ -z "$REFORM_ID" ] || [ "$REFORM_ID" = "$BRANCH" ]; then
             echo "Could not extract reform ID from branch: $BRANCH"
+            exit 1
+          fi
+          if ! printf '%s' "$REFORM_ID" | grep -Eq '^[a-z0-9][a-z0-9-]*$'; then
+            echo "Reform ID is not a plain research id: $REFORM_ID"
             exit 1
           fi
           echo "reform_id=$REFORM_ID" >> "$GITHUB_OUTPUT"
@@ -31,25 +39,46 @@ jobs:
       - name: Install dependencies
         run: pip install supabase
 
+      # Publishing records the approval too (docs/APP_V3_BILL_CONTRACT.md):
+      # approved_at and the review PR. Before scripts/sql/010 is applied
+      # those columns don't exist, so it falls back to the status alone.
       - name: Publish bill to dashboard
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          REFORM_ID: ${{ steps.extract.outputs.reform_id }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
         run: |
-          python3 << EOF
+          python3 << 'EOF'
           import os
+          import sys
           from supabase import create_client
 
           supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-          reform_id = "${{ steps.extract.outputs.reform_id }}"
+          reform_id = os.environ["REFORM_ID"]
+          approval = {
+              "status": "published",
+              "approved_at": os.environ["MERGED_AT"],
+              "review_pr_url": os.environ["PR_URL"],
+          }
 
-          result = supabase.table("research").update({"status": "published"}).eq("id", reform_id).execute()
+          def publish(fields):
+              return supabase.table("research").update(fields).eq("id", reform_id).execute()
+
+          try:
+              result = publish(approval)
+          except Exception as e:
+              if "PGRST204" not in str(e) and "approved_at" not in str(e) and "review_pr_url" not in str(e):
+                  raise
+              print("research has no approval columns yet (apply scripts/sql/010); publishing the status only")
+              result = publish({"status": "published"})
 
           if result.data:
               print(f"Published bill: {reform_id}")
           else:
               print(f"Warning: No research record found for {reform_id}")
-              exit(1)
+              sys.exit(1)
           EOF
 
       - name: Checkout code
