@@ -57,6 +57,36 @@ describe('datasetLabels', () => {
     expect(datasetLabels(impacts).map((label) => label.text)).toEqual(['-us-data:v1.67.0']);
   });
 
+  it('names each year when an old year has a name but no version', () => {
+    const impacts = {
+      datasetName: 'microcosm-us-2024-local',
+      datasetVersion: 'populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z',
+      impactsByYear: {
+        2026: { datasetName: 'policyengine-us-data', datasetVersion: null },
+        2027: {
+          datasetName: 'microcosm-us-2024-local',
+          datasetVersion: 'populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z',
+        },
+      },
+    };
+    expect(datasetLabels(impacts).map((label) => label.text)).toEqual([
+      '2026: -us-data',
+      '2027: -microcosm:acs-local-766b7c7',
+    ]);
+  });
+
+  it('names the stored dataset once when an unversioned year shares its name', () => {
+    const impacts = {
+      datasetName: 'policyengine-us-data',
+      datasetVersion: '1.67.0',
+      impactsByYear: {
+        2026: { datasetName: 'policyengine-us-data', datasetVersion: null },
+        2027: { datasetName: 'policyengine-us-data', datasetVersion: '1.67.0' },
+      },
+    };
+    expect(datasetLabels(impacts).map((label) => label.text)).toEqual(['-us-data:v1.67.0']);
+  });
+
   it('falls back to the stored dataset when years record none', () => {
     const impacts = {
       datasetName: 'policyengine-us-data',

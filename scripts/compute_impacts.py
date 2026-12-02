@@ -102,7 +102,7 @@ def load_reforms_from_db(supabase, reform_id=None):
     """Load reform configs from database."""
     query = supabase.table("research").select(
         "id, state, title, description, url, "
-        "reform_impacts(reform_params, computed, dataset_name)"
+        "reform_impacts(reform_params, computed, dataset_name, dataset_version)"
     ).in_("type", ["bill", "blog"])
 
     if reform_id:
@@ -131,7 +131,11 @@ def load_reforms_from_db(supabase, reform_id=None):
             "description": r.get("description", ""),
             "bill_url": r.get("url"),
             "computed": impact_data.get("computed", False),
+            # Both, so a stored score on a pinned build (an ACS local-area
+            # build) stays on that build after a later one becomes the
+            # default (stored_state_dataset_source matches on the version).
             "dataset_name": impact_data.get("dataset_name"),
+            "dataset_version": impact_data.get("dataset_version"),
         })
 
     return reforms
@@ -1076,11 +1080,22 @@ def write_to_supabase(supabase, reform_id: str, impacts: dict, reform_params: di
 
         # Preserve existing impacts_by_year. Years written before each year
         # recorded its dataset take the stored row's dataset, which every
-        # earlier write of the analysis used unless one chose another.
+        # earlier write of the analysis used unless one chose another. A row
+        # with no stored version (or no name) gets the name of the source the
+        # loader rule maps it to, with no version: the 2026 files for a row
+        # from before the tracker recorded its state files.
         impacts_by_year = existing_notes.get("impacts_by_year", {})
-        if existing_dataset.get("datasetVersion"):
+        if existing and existing.data:
+            if not existing_dataset.get("datasetVersion"):
+                source, _ = stored_state_dataset_source(
+                    existing_dataset.get("datasetName"), None
+                )
+                existing_dataset = {
+                    "datasetName": source["dataset_name"],
+                    "datasetVersion": None,
+                }
             for entry in impacts_by_year.values():
-                if isinstance(entry, dict) and not entry.get("datasetVersion"):
+                if isinstance(entry, dict) and not entry.get("datasetName"):
                     entry.update(existing_dataset)
 
         # Add this year's impacts

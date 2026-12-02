@@ -428,3 +428,102 @@ def test_an_at_large_states_district_00_reads_as_district_1():
     # States with several districts pass through, including any 00.
     kansas = np.array([2000, 2001, 2004])
     assert ci.at_large_district_geoids(kansas, 20, 4).tolist() == [2000, 2001, 2004]
+
+
+class _ResearchQuery:
+    def __init__(self, rows):
+        self.rows = rows
+        self.columns = None
+
+    def select(self, columns):
+        self.columns = columns
+        return self
+
+    def in_(self, *args):
+        return self
+
+    def eq(self, *args):
+        return self
+
+    def execute(self):
+        return type("Result", (), {"data": self.rows})()
+
+
+class _ResearchClient:
+    def __init__(self, rows):
+        self.query = _ResearchQuery(rows)
+
+    def table(self, name):
+        assert name == "research"
+        return self.query
+
+
+def test_a_stored_acs_score_loaded_from_the_database_stays_on_its_build(monkeypatch):
+    """The loader reads dataset_version, so a stored score on 766b7c7 keeps
+    that build after a later build becomes the default."""
+    client = _ResearchClient([
+        {
+            "id": "ks-hb1-2027",
+            "state": "KS",
+            "title": "KS HB1",
+            "reform_impacts": [
+                {
+                    "reform_params": {"p": 1},
+                    "computed": True,
+                    "dataset_name": "microcosm-us-2024-local",
+                    "dataset_version": ACS_766B7C7,
+                }
+            ],
+        }
+    ])
+    (reform,) = ci.load_reforms_from_db(client)
+    assert "dataset_version" in client.query.columns
+    assert reform["dataset_version"] == ACS_766B7C7
+    later = {**ci.STATE_DATASETS["acs-local-766b7c7"], "dataset_version": "populace-us-2024-later"}
+    monkeypatch.setitem(ci.STATE_DATASETS, "acs-local-later", later)
+    monkeypatch.setattr(ci, "DEFAULT_STATE_DATASET", "acs-local-later")
+    source, reason = ci.choose_state_dataset(reform)
+    assert source["name"] == "acs-local-766b7c7"
+    assert "matched on its version" in reason
+
+
+def test_a_loaded_score_on_a_retired_build_refuses_to_move(monkeypatch):
+    client = _ResearchClient([
+        {
+            "id": "ks-hb1-2027",
+            "state": "KS",
+            "title": "KS HB1",
+            "reform_impacts": {
+                "reform_params": {"p": 1},
+                "computed": True,
+                "dataset_name": "microcosm-us-2024-local",
+                "dataset_version": "populace-us-2024-retired",
+            },
+        }
+    ])
+    (reform,) = ci.load_reforms_from_db(client)
+    with pytest.raises(ValueError, match="no longer lists"):
+        ci.choose_state_dataset(reform)
+
+
+def test_multi_year_write_names_old_years_of_an_unversioned_row():
+    """A row with no stored version (or no name) gives its old years the
+    source the loader rule maps it to, with no version, so the footer can
+    tell them apart from a new year on another dataset."""
+    for stored in ({}, {"dataset_name": "enhanced_cps_2024"}):
+        existing = {
+            **stored,
+            "model_notes": {
+                "analysis_year": 2026,
+                "impacts_by_year": {"2026": {"budgetaryImpact": {}}},
+            },
+        }
+        supabase = FakeSupabase(existing)
+        ci.write_to_supabase(
+            supabase, "tx-test", _impacts(119), {"p": 1}, 2027, multi_year=True,
+            dataset={"name": "microcosm-us-2024-local", "version": ACS_766B7C7},
+        )
+        years = supabase.reform_impacts.upserts[-1]["model_notes"]["impacts_by_year"]
+        assert years["2026"]["datasetName"] == "policyengine-us-data"
+        assert years["2026"]["datasetVersion"] is None
+        assert years["2027"]["datasetVersion"] == ACS_766B7C7
