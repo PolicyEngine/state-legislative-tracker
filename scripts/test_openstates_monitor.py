@@ -25,7 +25,7 @@ BILL = {
     "title": "Income tax; retirement income exclusion; increase",
     "abstracts": [{"abstract": "Raises the retirement income exclusion to $100,000."}],
     "openstates_url": "https://openstates.org/ga/bills/2027_28/HB12/",
-    "first_action_date": "2027-01-12",
+    "first_action_date": "2027-01-12T05:00:00+00:00",
     "latest_action_date": "2027-01-13",
     "latest_action_description": "House Second Readers",
     "sponsorships": [
@@ -119,6 +119,10 @@ def test_sessions_by_state_skips_non_states():
         ("Film tax credit; extend", False),
         ("Sales and use tax; exempt groceries", False),
         ("Surcharge on hotel stays", False),
+        ("Modifies the senior citizens property tax relief \"circuit breaker\" credit", True),
+        ("Authorizes a personal property tax credit for disabled veterans", False),
+        ("Authorizes a real property tax credit for disabled veterans", False),
+        ("An Act Increasing And Expanding The Property Tax Credit", True),
     ],
 )
 def test_relevance(title, expected):
@@ -243,3 +247,22 @@ def test_save_reports_other_errors():
     supabase.t = Broken(False)
     assert om.save_processed_bill(supabase, om.normalize_bill(BILL), "q") is False
     assert om._INTAKE_COLUMNS_MISSING is False
+
+
+def test_sessions_page_through_jurisdictions(monkeypatch):
+    pages = []
+    monkeypatch.setattr(om, "OPENSTATES_API_KEY", "test")
+    monkeypatch.setattr(om, "BUDGET", om.RequestBudget(10))
+
+    def request(endpoint, params=None, max_retries=3):
+        pages.append(params["page"])
+        rows = JURISDICTIONS[:1] if params["page"] == 1 else [
+            {"name": "Ohio", "legislative_sessions": [{"identifier": "136", "start_date": "2025-01-06"}]}
+        ]
+        return {"results": rows, "pagination": {"max_page": 2}}
+
+    monkeypatch.setattr(om, "openstates_request", request)
+    sessions = om.fetch_sessions()
+    assert pages == [1, 2]
+    assert set(sessions) == {"GA", "OH"}
+

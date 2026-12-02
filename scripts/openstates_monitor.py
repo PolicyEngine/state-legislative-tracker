@@ -259,19 +259,24 @@ def fetch_sessions():
     start_date and end_date. An empty dict when the request fails: bills
     are then saved without session dates.
     """
+    results = []
     try:
-        data = openstates_request(
-            "/jurisdictions",
-            {
-                "classification": "state",
-                "include": "legislative_sessions",
-                "per_page": 52,
-            },
-        )
+        for page in range(1, 4):
+            data = openstates_request(
+                "/jurisdictions",
+                {
+                    "classification": "state",
+                    "include": "legislative_sessions",
+                    "per_page": 52,
+                    "page": page,
+                },
+            )
+            results.extend(data.get("results", []))
+            if page >= (data.get("pagination") or {}).get("max_page", 1):
+                break
     except Exception as e:
         print(f"Warning: could not read legislative sessions: {e}")
-        return {}
-    return sessions_by_state(data.get("results", []))
+    return sessions_by_state(results)
 
 
 def sessions_by_state(jurisdictions):
@@ -406,7 +411,9 @@ def normalize_bill(os_bill, sessions=None):
         "source_id": os_id,
         # App v3's bill overview: who introduced it, when, and its text.
         "sponsors": bill_sponsors(os_bill),
-        "introduced_date": os_bill.get("first_action_date") or None,
+        # OpenStates gives a timestamp ("2026-11-16T05:00:00+00:00"); the
+        # column is a date.
+        "introduced_date": (os_bill.get("first_action_date") or "")[:10] or None,
         "bill_text_url": bill_text_url(os_bill),
         **session_fields(state_abbr, session, sessions or {}),
     }
@@ -463,6 +470,10 @@ def is_relevant_bill(bill):
         "income tax credit", "income tax exemption", "income tax deduction",
         "income tax rebate",
     ]
+
+    # Local property tax credits (on a vehicle or a home's assessed value)
+    # are out of scope even though they say "property tax credit".
+    never_relevant = ["personal property tax", "real property tax credit"]
 
     # Phrases that name a household income tax or credit change outright.
     # They are kept even when an exclusion below would match: a property tax
@@ -591,6 +602,9 @@ def is_relevant_bill(bill):
         # Substances
         "cannabis", "marijuana", "vapor product", "tobacco", "alcoholic beverages",
     ]
+
+    if any(kw in title for kw in never_relevant):
+        return False
 
     if any(kw in title for kw in always_relevant):
         return True
