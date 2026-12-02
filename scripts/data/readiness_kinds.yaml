@@ -1,0 +1,170 @@
+# Bill kinds for scripts/readiness_lookup.py.
+#
+# The lookup reaches model variables from parameter paths through the
+# dependency map App v3 traces from the model
+# (policyengine-app-v2 app/src/data/flagship/parameterDependencies.json):
+# the variables that read a path, everything downstream of them (what the
+# reform moves) and everything upstream (the inputs that decide who it
+# reaches). This file adds what a trace cannot say on its own:
+#
+#   params      parameter-path patterns the kind changes ({st} = lowercase
+#               state code; fnmatch wildcards). A reform dict skips these.
+#   key_inputs  inputs that decide who the reform reaches. Each is flagged
+#               when no calibration target measures it in the state. The
+#               value says why it matters.
+#   outcomes    totals the reform moves that a target could anchor.
+#   scorecard   words in a scorecard claim's name that make it a comparable
+#               bill of this kind.
+#   fallback    variables to use when the trace recorded none of the
+#               kind's parameters for a state (its sample never read them).
+
+kinds:
+  income_tax_rate:
+    label: Income tax rate
+    params:
+      - "gov.states.{st}.tax.income.rate"
+      - "gov.states.{st}.tax.income.rates*"
+      - "gov.states.{st}.tax.income.main.*"
+    key_inputs:
+      adjusted_gross_income: the base the rate applies to
+      tax_unit_is_filer: the number of returns a rate change reaches
+    outcomes:
+      state_income_tax: collections, the total a rate change moves
+    scorecard: ["rate cut", "rate reduction", "flat tax", "income tax rate", "rate to"]
+    fallback: [adjusted_gross_income, taxable_income, income_tax]
+
+  brackets:
+    label: Brackets
+    params:
+      - "gov.states.{st}.tax.income.rates*"
+      - "gov.states.{st}.tax.income.main.*"
+    key_inputs:
+      adjusted_gross_income: brackets split the income distribution
+      tax_unit_is_filer: filer counts by income range set who crosses a threshold
+    outcomes:
+      state_income_tax: collections, the total a bracket change moves
+    scorecard: ["bracket", "surcharge", "top marginal", "millionaire"]
+    fallback: [adjusted_gross_income, taxable_income, income_tax]
+
+  standard_deduction_exemptions:
+    label: Standard deduction and exemptions
+    params:
+      - "gov.states.{st}.tax.income.deductions.standard*"
+      - "gov.states.{st}.tax.income.exemptions*"
+    key_inputs:
+      tax_unit_is_filer: every filer claims the deduction or exemption
+      age: dependent and senior exemptions depend on age
+      itemized_taxable_income_deductions: itemizers forgo the standard deduction
+    outcomes:
+      state_income_tax: collections, the total the change moves
+    scorecard: ["standard deduction", "exemption", "personal exemption"]
+    fallback: [adjusted_gross_income, taxable_income, tax_unit_is_filer]
+
+  eitc:
+    label: State EITC
+    params:
+      - "gov.states.{st}.tax.income.credits.eitc*"
+      - "gov.states.{st}.tax.income.credits.earned_income*"
+      - "gov.states.{st}.tax.income.credits.working_families_tax_credit*"
+      - "gov.states.{st}.tax.income.credits.cwfc.wfc*"
+    key_inputs:
+      eitc: most state EITCs are a share of the federal credit
+      employment_income: earnings set eligibility and the phase-in
+      age: qualifying children and the childless age band depend on age
+    outcomes:
+      state_income_tax: a refundable credit lowers net collections
+    scorecard: ["eitc", "earned income", "working families"]
+    fallback: [eitc, employment_income]
+
+  ctc:
+    label: State child tax credit
+    params:
+      - "gov.states.{st}.tax.income.credits.ctc*"
+      - "gov.states.{st}.tax.income.credits.child*"
+      - "gov.states.{st}.tax.income.credits.young_child*"
+      - "gov.states.{st}.tax.income.credits.cwfc.ctc*"
+    key_inputs:
+      age: the credit counts children by age band
+      adjusted_gross_income: phase-outs run on income
+    outcomes:
+      state_income_tax: a refundable credit lowers net collections
+    scorecard: ["child tax credit", "ctc", "child credit", "young child", "kids"]
+    fallback: [ctc, adjusted_gross_income]
+
+  retirement_exclusion:
+    label: Retirement income exclusion
+    params:
+      - "gov.states.{st}.tax.income.*retirement*"
+      - "gov.states.{st}.tax.income.*pension*"
+      - "gov.states.{st}.tax.income.*social_security*"
+    key_inputs:
+      age: eligibility starts at an age threshold (62 or 65 in most states)
+      social_security: total benefits, not only the federally taxable part
+      tax_unit_taxable_social_security: states that tax benefits start from the federally taxable amount, the only Social Security amount targeted
+      taxable_pension_income: the main income the exclusion covers
+      taxable_ira_distributions: IRA withdrawals count as retirement income in most states
+    outcomes:
+      state_income_tax: collections, the total an exclusion lowers
+    scorecard: ["retirement", "pension", "social security", "senior"]
+    fallback: [taxable_pension_income, taxable_ira_distributions, tax_unit_taxable_social_security]
+
+  property_tax_homestead:
+    label: Property tax and homestead credit
+    params:
+      - "gov.states.{st}.tax.income.credits.*property_tax*"
+      - "gov.states.{st}.tax.income.credits.*homestead*"
+      - "gov.states.{st}.tax.property.*"
+    key_inputs:
+      real_estate_taxes: the credit is a share of property tax paid
+      age: many credits are limited to seniors
+      rent: several states extend the credit to renters
+    outcomes:
+      state_income_tax: a refundable credit lowers net collections
+    scorecard: ["property tax", "homestead", "circuit breaker"]
+    fallback: [real_estate_taxes]
+
+  renters_credit:
+    label: Renter's credit
+    params:
+      - "gov.states.{st}.tax.income.credits.renter*"
+      - "gov.states.{st}.tax.income.credits.*renter*"
+      - "gov.states.{st}.tax.property.*rent*"
+    key_inputs:
+      rent: the credit depends on rent paid
+      age: some credits are limited to seniors or people with disabilities
+    outcomes:
+      state_income_tax: a refundable credit lowers net collections
+    scorecard: ["renter", "rent"]
+    fallback: [rent]
+
+  cdcc:
+    label: Child and dependent care credit
+    params:
+      - "gov.states.{st}.tax.income.credits.cdcc*"
+      - "gov.states.{st}.tax.income.credits.dependent_care*"
+      - "gov.states.{st}.tax.income.credits.child_care*"
+    key_inputs:
+      tax_unit_childcare_expenses: the credit is a share of care spending
+      age: qualifying children are under 13
+      employment_income: both parents must work
+    outcomes:
+      state_income_tax: the credit lowers collections
+    scorecard: ["dependent care", "child care", "childcare", "cdcc"]
+    fallback: [tax_unit_childcare_expenses]
+
+  snap:
+    label: SNAP
+    params:
+      - "gov.usda.snap.*"
+      - "gov.states.{st}.usda.snap.*"
+    key_inputs:
+      snap: benefit totals and participating households are the calibration anchors
+      takes_up_snap_if_eligible: take-up decides how many eligible households receive SNAP
+      spm_unit_size: allotments scale with household size
+    outcomes:
+      snap: total benefits paid
+    # p304 names the SNAP recipient count. Targets count households and
+    # dollars; no target counts the people who receive SNAP.
+    recipients_note: no calibration target counts SNAP recipients (people); the release targets households and benefit dollars
+    scorecard: ["snap"]
+    fallback: [snap, is_snap_eligible]

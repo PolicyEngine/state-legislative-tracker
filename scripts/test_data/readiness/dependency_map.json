@@ -1,0 +1,338 @@
+{
+"consumers": {
+"GA": [
+"ga_agi",
+"ga_cdcc",
+"ga_ctc",
+"ga_income_tax_before_non_refundable_credits",
+"ga_income_tax_before_refundable_credits",
+"ga_itemizer_credit",
+"ga_low_income_credit",
+"ga_military_retirement_exclusion",
+"ga_military_retirement_exclusion_eligible_person",
+"ga_non_refundable_credits",
+"ga_retirement_exclusion",
+"ga_retirement_exclusion_countable_capital_gains",
+"ga_retirement_exclusion_countable_earned_income",
+"ga_retirement_exclusion_eligible_person",
+"ga_retirement_income_exclusion_retirement_income",
+"ga_subtractions",
+"ga_surplus_tax_rebate",
+"ga_taxable_income"
+],
+"age": [
+"ga_military_retirement_exclusion_eligible_person",
+"ga_retirement_exclusion_eligible_person",
+"ga_retirement_exclusion_person",
+"is_child",
+"is_tax_unit_head",
+"is_tax_unit_spouse"
+],
+"alimony_income": [
+"ga_retirement_income_exclusion_retirement_income"
+],
+"capital_gains": [
+"loss_limited_net_capital_gains_person"
+],
+"dividend_income": [
+"ga_retirement_income_exclusion_retirement_income"
+],
+"earned_income": [
+"ga_military_retirement_exclusion_person",
+"ga_retirement_exclusion_countable_earned_income"
+],
+"employment_income": [
+"earned_income"
+],
+"employment_income_before_lsr": [
+"employment_income",
+"employment_income_behavioral_response"
+],
+"employment_income_behavioral_response": [
+"employment_income",
+"self_employment_income_behavioral_response",
+"sstb_self_employment_income_behavioral_response"
+],
+"filing_status": [
+"ga_surplus_tax_rebate",
+"loss_limited_net_capital_gains",
+"tax_unit_taxable_social_security"
+],
+"ga_agi": [
+"ga_taxable_income",
+"taxsim_state_agi"
+],
+"ga_cdcc": [
+"ga_ctc",
+"ga_itemizer_credit",
+"ga_low_income_credit",
+"ga_non_refundable_credits"
+],
+"ga_ctc": [
+"ga_itemizer_credit",
+"ga_non_refundable_credits"
+],
+"ga_income_tax_before_non_refundable_credits": [
+"ga_cdcc",
+"ga_ctc",
+"ga_income_tax_before_refundable_credits",
+"ga_itemizer_credit",
+"ga_low_income_credit",
+"ga_non_refundable_credits",
+"ga_surplus_tax_rebate"
+],
+"ga_itemizer_credit": [
+"ga_non_refundable_credits"
+],
+"ga_low_income_credit": [
+"ga_ctc",
+"ga_itemizer_credit",
+"ga_non_refundable_credits"
+],
+"ga_military_retirement_exclusion": [
+"ga_subtractions"
+],
+"ga_military_retirement_exclusion_eligible_person": [
+"ga_military_retirement_exclusion_person"
+],
+"ga_military_retirement_exclusion_person": [
+"ga_military_retirement_exclusion"
+],
+"ga_non_refundable_credits": [
+"ga_income_tax_before_refundable_credits"
+],
+"ga_retirement_exclusion": [
+"ga_subtractions"
+],
+"ga_retirement_exclusion_countable_capital_gains": [
+"ga_retirement_income_exclusion_retirement_income"
+],
+"ga_retirement_exclusion_countable_earned_income": [
+"ga_retirement_income_exclusion_retirement_income"
+],
+"ga_retirement_exclusion_eligible_person": [
+"ga_retirement_exclusion_person"
+],
+"ga_retirement_exclusion_person": [
+"ga_retirement_exclusion"
+],
+"ga_retirement_income_exclusion_retirement_income": [
+"ga_retirement_exclusion_person"
+],
+"ga_subtractions": [
+"ga_agi"
+],
+"ga_taxable_income": [
+"ga_income_tax_before_non_refundable_credits",
+"taxsim_state_taxable_income"
+],
+"household_weight": [
+"age",
+"alimony_income",
+"capital_gains",
+"dividend_income",
+"earned_income",
+"employment_income",
+"employment_income_before_lsr",
+"ga_agi",
+"ga_cdcc",
+"ga_ctc",
+"ga_income_tax_before_non_refundable_credits",
+"ga_income_tax_before_refundable_credits",
+"ga_itemizer_credit",
+"ga_low_income_credit",
+"ga_military_retirement_exclusion",
+"ga_military_retirement_exclusion_eligible_person",
+"ga_military_retirement_exclusion_person",
+"ga_non_refundable_credits",
+"ga_retirement_exclusion",
+"ga_retirement_exclusion_countable_capital_gains",
+"ga_retirement_exclusion_countable_earned_income",
+"ga_retirement_exclusion_eligible_person",
+"ga_retirement_exclusion_person",
+"ga_retirement_income_exclusion_retirement_income",
+"ga_subtractions",
+"ga_surplus_tax_rebate",
+"ga_taxable_income",
+"interest_income",
+"long_term_capital_gains",
+"military_retirement_pay",
+"net_capital_gains",
+"non_qualified_dividend_income",
+"ordinary_dividend_income",
+"partnership_s_corp_income",
+"qualified_dividend_income",
+"rent",
+"rental_income",
+"self_employment_income",
+"self_employment_income_before_lsr",
+"social_security",
+"sstb_self_employment_income",
+"sstb_self_employment_income_before_lsr",
+"tax_exempt_interest_income",
+"taxable_interest_income",
+"taxable_pension_income",
+"taxsim_state_taxable_income"
+],
+"interest_income": [
+"ga_retirement_income_exclusion_retirement_income"
+],
+"is_child": [
+"is_tax_unit_head",
+"is_tax_unit_spouse"
+],
+"is_disabled": [
+"ga_retirement_exclusion_eligible_person"
+],
+"is_separated": [
+"filing_status",
+"is_tax_unit_spouse"
+],
+"is_tax_unit_head": [
+"is_tax_unit_head_or_spouse",
+"is_tax_unit_spouse"
+],
+"is_tax_unit_head_or_spouse": [
+"filing_status",
+"ga_military_retirement_exclusion_eligible_person",
+"ga_retirement_exclusion_eligible_person"
+],
+"is_tax_unit_spouse": [
+"is_tax_unit_head_or_spouse"
+],
+"labor_supply_behavioral_response": [
+"employment_income_behavioral_response",
+"self_employment_income_behavioral_response",
+"sstb_self_employment_income_behavioral_response"
+],
+"long_term_capital_gains": [
+"capital_gains",
+"net_capital_gains"
+],
+"loss_limited_net_capital_gains": [
+"loss_limited_net_capital_gains_person"
+],
+"loss_limited_net_capital_gains_person": [
+"ga_retirement_exclusion_countable_capital_gains"
+],
+"military_retirement_pay": [
+"ga_military_retirement_exclusion_person"
+],
+"net_capital_gains": [
+"loss_limited_net_capital_gains"
+],
+"non_qualified_dividend_income": [
+"ordinary_dividend_income"
+],
+"ordinary_dividend_income": [
+"dividend_income"
+],
+"partnership_income": [
+"partnership_s_corp_income"
+],
+"partnership_s_corp_income": [
+"ga_retirement_exclusion_countable_earned_income"
+],
+"qualified_dividend_income": [
+"ordinary_dividend_income"
+],
+"rental_income": [
+"ga_retirement_income_exclusion_retirement_income"
+],
+"s_corp_income": [
+"partnership_s_corp_income"
+],
+"self_employment_income": [
+"earned_income"
+],
+"self_employment_income_before_lsr": [
+"employment_income_behavioral_response",
+"self_employment_income",
+"self_employment_income_behavioral_response",
+"sstb_self_employment_income_behavioral_response"
+],
+"self_employment_income_behavioral_response": [
+"self_employment_income"
+],
+"short_term_capital_gains": [
+"capital_gains",
+"net_capital_gains"
+],
+"sstb_self_employment_income": [
+"earned_income"
+],
+"sstb_self_employment_income_before_lsr": [
+"employment_income_behavioral_response",
+"self_employment_income_behavioral_response",
+"sstb_self_employment_income",
+"sstb_self_employment_income_behavioral_response"
+],
+"sstb_self_employment_income_behavioral_response": [
+"sstb_self_employment_income"
+],
+"state_code": [
+"state_code_str",
+"state_income_tax"
+],
+"state_code_str": [
+"GA",
+"taxsim_state_agi"
+],
+"state_name": [
+"state_code"
+],
+"tax_exempt_interest_income": [
+"interest_income"
+],
+"taxable_interest_income": [
+"interest_income"
+],
+"taxable_ira_distributions": [
+"ga_retirement_income_exclusion_retirement_income"
+],
+"taxable_pension_income": [
+"ga_retirement_income_exclusion_retirement_income"
+],
+"taxable_private_pension_income": [
+"taxable_pension_income"
+],
+"taxable_public_pension_income": [
+"taxable_pension_income"
+],
+"taxsim_state_agi": [
+"state_agi"
+],
+"taxsim_state_taxable_income": [
+"state_taxable_income"
+]
+},
+"generatedAt": "2026-10-15T19:02:32+00:00",
+"model": {
+"coreVersion": "3.33.4",
+"dataset": "us_multi_year_2024_2035",
+"households": 2000,
+"package": "policyengine-us",
+"version": "2.2.1",
+"year": 2026
+},
+"readers": {
+"gov.states.ga.tax.income.agi.exclusions.retirement.age_threshold.older": [
+"ga_retirement_exclusion_person"
+],
+"gov.states.ga.tax.income.agi.exclusions.retirement.age_threshold.younger": [
+"ga_retirement_exclusion_eligible_person"
+],
+"gov.states.ga.tax.income.agi.exclusions.retirement.cap.earned_income": [
+"ga_retirement_exclusion_countable_earned_income"
+],
+"gov.states.ga.tax.income.agi.exclusions.retirement.cap.older": [
+"ga_retirement_exclusion_person"
+],
+"gov.states.ga.tax.income.agi.exclusions.retirement.cap.younger": [
+"ga_retirement_exclusion_person"
+],
+"gov.states.ga.tax.income.agi.exclusions.retirement.sources": [
+"ga_retirement_income_exclusion_retirement_income"
+]
+}
+}

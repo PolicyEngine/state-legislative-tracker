@@ -1,0 +1,1966 @@
+{
+"release_id": "microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z",
+"is_local_area": true,
+"targets": [
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.net_capital_gains_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.capital_gains_gross",
+"variable_label": "Gross capital gains",
+"policyengine_variables": [
+"capital_gains"
+],
+"relative_error": -0.2676940551107036,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.500k_plus.return_count@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.count",
+"variable_label": "Individual income tax returns",
+"policyengine_variables": [
+"tax_unit_is_filer"
+],
+"relative_error": 0.16783327715498894,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.income_tax_liability_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.income_tax",
+"variable_label": "Income tax",
+"policyengine_variables": [
+"income_tax"
+],
+"relative_error": 0.031954572518329505,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.100k_to_200k.return_count@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.count",
+"variable_label": "Individual income tax returns",
+"policyengine_variables": [
+"tax_unit_is_filer"
+],
+"relative_error": 0.013741614602963323,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.income_tax_before_credits_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.income_tax_before_credits",
+"variable_label": "Income tax before credits",
+"policyengine_variables": [
+"income_tax_before_credits"
+],
+"relative_error": -0.009891667613698356,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.limited_state_local_taxes_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.salt_deduction",
+"variable_label": "SALT deduction",
+"policyengine_variables": [
+"salt_deduction"
+],
+"relative_error": -0.007288415079379696,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.income_tax_before_credits_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.income_tax_before_credits",
+"variable_label": "Income tax before credits",
+"policyengine_variables": [
+"income_tax_before_credits"
+],
+"relative_error": -0.004921479046623515,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.return_count@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.count",
+"variable_label": "Individual income tax returns",
+"policyengine_variables": [
+"tax_unit_is_filer"
+],
+"relative_error": 0.004315042363771984,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.10k_to_25k.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -0.004211880683241702,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.1_to_10k.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0038420865503752378,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.under_1.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -0.0035889530219507227,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_three_or_more_children_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": -0.0031242771534486877,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_no_children_claims@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": 0.003089738789979837,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_ira_distributions_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.ira_distributions",
+"variable_label": "IRA distributions",
+"policyengine_variables": [
+"taxable_ira_distributions"
+],
+"relative_error": 0.002963360781206704,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.adjusted_gross_income@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.adjusted_gross_income",
+"variable_label": "Adjusted gross income",
+"policyengine_variables": [
+"adjusted_gross_income"
+],
+"relative_error": 0.002947583892350579,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.medical_dental_expense_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.medical_expense_deduction",
+"variable_label": "Medical expense deduction",
+"policyengine_variables": [
+"medical_expense_deduction"
+],
+"relative_error": -0.0028762142439606032,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.1_to_10k.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0027697508388780426,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_three_or_more_children_claims@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": -0.0026393644820932247,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_social_security_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_social_security",
+"variable_label": "Taxable Social Security",
+"policyengine_variables": [
+"tax_unit_taxable_social_security"
+],
+"relative_error": 0.002534757309410824,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.partnership_scorp_income_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.partnership_and_s_corp_income",
+"variable_label": "Partnership and S corporation income",
+"policyengine_variables": [
+"tax_unit_partnership_s_corp_income"
+],
+"relative_error": 0.0024511957222891003,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.medical_dental_expense_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.medical_expense_deduction",
+"variable_label": "Medical expense deduction",
+"policyengine_variables": [
+"medical_expense_deduction"
+],
+"relative_error": -0.0024449176126311763,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_ira_distributions_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.ira_distributions",
+"variable_label": "IRA distributions",
+"policyengine_variables": [
+"taxable_ira_distributions"
+],
+"relative_error": 0.002281225109500745,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_social_security_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_social_security",
+"variable_label": "Taxable Social Security",
+"policyengine_variables": [
+"tax_unit_taxable_social_security"
+],
+"relative_error": 0.00228066646674212,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_no_children_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": 0.002250332065402967,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.premium_tax_credit_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.assigned_aca_ptc",
+"variable_label": "Assigned ACA PTC",
+"policyengine_variables": [
+"assigned_aca_ptc"
+],
+"relative_error": 0.0022382060941026818,
+"source": "irs_soi",
+"target_role": "aca_ptc_returns",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.10k_to_25k.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -0.0021047787336722565,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.premium_tax_credit_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.assigned_aca_ptc",
+"variable_label": "Assigned ACA PTC",
+"policyengine_variables": [
+"assigned_aca_ptc"
+],
+"relative_error": 0.0019949744953255797,
+"source": "irs_soi",
+"target_role": "aca_spending",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.unemployment_compensation_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.unemployment_compensation",
+"variable_label": "Unemployment compensation",
+"policyengine_variables": [
+"unemployment_compensation"
+],
+"relative_error": 0.0019316280560735034,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_one_child_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": -0.0018521244634202333,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": -0.0018481875851298968,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "cms_medicaid.month2024_12.state_enrollment.ga.total_medicaid_enrollment@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "cms_medicaid.cms_medicaid",
+"variable_label": "Medicaid and CHIP",
+"policyengine_variables": [
+"medicaid_enrolled"
+],
+"relative_error": -0.0018142737236673686,
+"source": "cms_medicaid",
+"target_role": "medicaid_enrollment",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.net_capital_gains_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.capital_gains_gross",
+"variable_label": "Gross capital gains",
+"policyengine_variables": [
+"capital_gains"
+],
+"relative_error": 0.0017240881004288197,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_income_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_income",
+"variable_label": "Taxable income",
+"policyengine_variables": [
+"taxable_income"
+],
+"relative_error": -0.0017234875823175161,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.actc_claims@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.refundable_ctc",
+"variable_label": "Refundable CTC",
+"policyengine_variables": [
+"refundable_ctc"
+],
+"relative_error": -0.0016808436843342724,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_pension_income_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_pension_income",
+"variable_label": "Taxable pension income",
+"policyengine_variables": [
+"taxable_pension_income"
+],
+"relative_error": 0.0016424099983840727,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_one_child_claims@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": -0.0014980625397204529,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_two_children_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": -0.001439722697797912,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.unemployment_compensation_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.unemployment_compensation",
+"variable_label": "Unemployment compensation",
+"policyengine_variables": [
+"unemployment_compensation"
+],
+"relative_error": 0.0014194977164590612,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.500k_plus.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0014140887935276728,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.actc_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.refundable_ctc",
+"variable_label": "Refundable CTC",
+"policyengine_variables": [
+"refundable_ctc"
+],
+"relative_error": -0.0012910959523363343,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "usda_snap.fy2024.state_average_monthly_households.sero.ga.average_monthly_households@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "usda_snap.usda_snap",
+"variable_label": "SNAP",
+"policyengine_variables": [
+"snap"
+],
+"relative_error": -0.0012605067291766323,
+"source": "usda_snap",
+"target_role": "snap_households",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.100k_to_200k.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0011718561057831663,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_pension_income_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_pension_income",
+"variable_label": "Taxable pension income",
+"policyengine_variables": [
+"taxable_pension_income"
+],
+"relative_error": 0.0010998647187120685,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.500k_plus.adjusted_gross_income@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.adjusted_gross_income",
+"variable_label": "Adjusted gross income",
+"policyengine_variables": [
+"adjusted_gross_income"
+],
+"relative_error": 0.001064912794279745,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.25k_to_50k.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0010420770775286764,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "usda_snap.fy2024.state_benefits.sero.ga.total_benefits@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "usda_snap.usda_snap",
+"variable_label": "SNAP",
+"policyengine_variables": [
+"snap"
+],
+"relative_error": -0.0010250473131363782,
+"source": "usda_snap",
+"target_role": "snap_total",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.rental_royalty_income_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.rent_and_royalty_net_income",
+"variable_label": "Rent and royalty net income",
+"policyengine_variables": [
+"rental_income",
+"farm_rent_income"
+],
+"relative_error": -0.0009817793836341393,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.ctc_claims@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.ctc",
+"variable_label": "CTC",
+"policyengine_variables": [
+"ctc",
+"ctc_limiting_tax_liability"
+],
+"relative_error": -0.0009350995769868379,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.25k_to_50k.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0008816959364091422,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.ordinary_dividends_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.ordinary_dividend_income",
+"variable_label": "Ordinary dividend income",
+"policyengine_variables": [
+"qualified_dividend_income",
+"non_qualified_dividend_income"
+],
+"relative_error": -0.0008213106797619849,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.200k_to_500k.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -0.000732772485615662,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.50k_to_75k.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0007117768832043308,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.partnership_scorp_income_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.partnership_and_s_corp_income",
+"variable_label": "Partnership and S corporation income",
+"policyengine_variables": [
+"tax_unit_partnership_s_corp_income"
+],
+"relative_error": 0.0007043427687033798,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.200k_to_500k.adjusted_gross_income@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.adjusted_gross_income",
+"variable_label": "Adjusted gross income",
+"policyengine_variables": [
+"adjusted_gross_income"
+],
+"relative_error": -0.0006793938572418892,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "pop_state_13@2024",
+"level": "state",
+"state": null,
+"geography": "GA",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "GA",
+"level": "state"
+}
+},
+"variable": "census_population.resident_population",
+"variable_label": "Resident population",
+"policyengine_variables": [],
+"relative_error": -0.000655179593154036,
+"source": "census_population",
+"target_role": null,
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.500k_plus.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0006399753756376312,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.0006255188050412154,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_income_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_income",
+"variable_label": "Taxable income",
+"policyengine_variables": [
+"taxable_income"
+],
+"relative_error": 0.0006032757251644406,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_two_children_claims@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": -0.0005697679100920746,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.200k_to_500k.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -0.0005475886737773895,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.50k_to_75k.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.000501607109525972,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.200k_to_500k.return_count@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.count",
+"variable_label": "Individual income tax returns",
+"policyengine_variables": [
+"tax_unit_is_filer"
+],
+"relative_error": -0.00045936074032641315,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.qualified_dividends_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.qualified_dividends",
+"variable_label": "Qualified dividends",
+"policyengine_variables": [
+"qualified_dividend_income"
+],
+"relative_error": -0.00039506547414563166,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.itemized_deductions_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.itemized_taxable_income_deductions",
+"variable_label": "Itemized taxable income deductions",
+"policyengine_variables": [
+"itemized_taxable_income_deductions"
+],
+"relative_error": -0.0003803061629429446,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.qualified_dividends_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.qualified_dividends",
+"variable_label": "Qualified dividends",
+"policyengine_variables": [
+"qualified_dividend_income"
+],
+"relative_error": 0.00034619084772125156,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.real_estate_taxes_claims@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.real_estate_taxes",
+"variable_label": "Real estate taxes",
+"policyengine_variables": [
+"real_estate_taxes"
+],
+"relative_error": -0.00033740424873850367,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.income_tax_liability_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.income_tax",
+"variable_label": "Income tax",
+"policyengine_variables": [
+"income_tax"
+],
+"relative_error": 0.0003371656804752973,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.wages_salaries_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.employment_income",
+"variable_label": "Employment income",
+"policyengine_variables": [
+"employment_income"
+],
+"relative_error": -0.0003328956595044052,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.00032325135252048,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_claims@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.eitc",
+"variable_label": "EITC",
+"policyengine_variables": [
+"eitc"
+],
+"relative_error": -0.000278675552727401,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.100k_to_200k.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": 0.00026136726253862304,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.75k_to_100k.taxable_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -0.00022567978451138004,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.rental_royalty_income_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.rent_and_royalty_net_income",
+"variable_label": "Rent and royalty net income",
+"policyengine_variables": [
+"rental_income",
+"farm_rent_income"
+],
+"relative_error": 0.0002059033860208276,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.ctc_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.ctc",
+"variable_label": "CTC",
+"policyengine_variables": [
+"ctc",
+"ctc_limiting_tax_liability"
+],
+"relative_error": 0.0001703349835425069,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.schedule_c_income_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.business_net_profits",
+"variable_label": "Business net profits",
+"policyengine_variables": [
+"self_employment_income"
+],
+"relative_error": 0.00014647154176995752,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.100k_to_200k.adjusted_gross_income@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.adjusted_gross_income",
+"variable_label": "Adjusted gross income",
+"policyengine_variables": [
+"adjusted_gross_income"
+],
+"relative_error": -0.00013368761196984444,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.tax_exempt_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.tax_exempt_interest_income",
+"variable_label": "Tax-exempt interest income",
+"policyengine_variables": [
+"tax_exempt_interest_income"
+],
+"relative_error": 0.00013087748765168105,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.real_estate_taxes_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.real_estate_taxes",
+"variable_label": "Real estate taxes",
+"policyengine_variables": [
+"real_estate_taxes"
+],
+"relative_error": -0.000130303898819507,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.wages_salaries_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.employment_income",
+"variable_label": "Employment income",
+"policyengine_variables": [
+"employment_income"
+],
+"relative_error": -0.000125242160374154,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.75k_to_100k.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -0.00011765980995807589,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.schedule_c_income_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.business_net_profits",
+"variable_label": "Business net profits",
+"policyengine_variables": [
+"self_employment_income"
+],
+"relative_error": 7.486179114785551e-05,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.tax_exempt_interest_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.tax_exempt_interest_income",
+"variable_label": "Tax-exempt interest income",
+"policyengine_variables": [
+"tax_exempt_interest_income"
+],
+"relative_error": -6.96418605256509e-05,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.limited_state_local_taxes_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.salt_deduction",
+"variable_label": "SALT deduction",
+"policyengine_variables": [
+"salt_deduction"
+],
+"relative_error": -6.810913841491878e-05,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.ga.under_1.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -6.634850956621614e-05,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.ordinary_dividends_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Georgia",
+"hierarchy": {
+"geography": {
+"id": "0400000US13",
+"label": "Georgia",
+"level": "state"
+}
+},
+"variable": "irs_soi.ordinary_dividend_income",
+"variable_label": "Ordinary dividend income",
+"policyengine_variables": [
+"qualified_dividend_income",
+"non_qualified_dividend_income"
+],
+"relative_error": 4.7253010779594905e-05,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.co.500k_plus.return_count@2024",
+"level": "state",
+"state": null,
+"geography": "Colorado",
+"hierarchy": {
+"geography": {
+"id": "0400000US08",
+"label": "Colorado",
+"level": "state"
+}
+},
+"variable": "irs_soi.count",
+"variable_label": "Individual income tax returns",
+"policyengine_variables": [
+"tax_unit_is_filer"
+],
+"relative_error": 0.442829135885743,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_broad.co.all.net_capital_gains_returns@2024",
+"level": "state",
+"state": null,
+"geography": "Colorado",
+"hierarchy": {
+"geography": {
+"id": "0400000US08",
+"label": "Colorado",
+"level": "state"
+}
+},
+"variable": "irs_soi.capital_gains_gross",
+"variable_label": "Gross capital gains",
+"policyengine_variables": [
+"capital_gains"
+],
+"relative_error": -0.31903723296568376,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "irs_soi.ty2022.historic_table_2.state_agi.co.under_1.taxable_interest_amount@2024",
+"level": "state",
+"state": null,
+"geography": "Colorado",
+"hierarchy": {
+"geography": {
+"id": "0400000US08",
+"label": "Colorado",
+"level": "state"
+}
+},
+"variable": "irs_soi.taxable_interest_income",
+"variable_label": "Taxable interest income",
+"policyengine_variables": [
+"taxable_interest_income"
+],
+"relative_error": -0.1358941439852846,
+"source": "irs_soi",
+"target_role": "soi_fiscal_distribution",
+"calibration_status": "included"
+},
+{
+"name": "pop_cd_0629@2024",
+"level": "congressional_district",
+"state": null,
+"geography": "CA congressional district 29",
+"hierarchy": {
+"geography": {
+"id": "5001900US0629",
+"label": "CA congressional district 29",
+"level": "congressional_district"
+}
+},
+"variable": "census_population.resident_population",
+"variable_label": "Resident population",
+"policyengine_variables": [],
+"relative_error": -0.43208420082227383,
+"source": "census_population",
+"target_role": null,
+"calibration_status": "included"
+}
+]
+}

@@ -1,0 +1,157 @@
+{
+"rows": [
+{
+"claim_id": "2c00aa7f5501d732d67e",
+"source": "co_fiscal_note",
+"country": "US",
+"name": "CO HB1062 — retirement income deduction expansion",
+"geography": "CO",
+"external_value": -530000000.0,
+"value_kind": "usd",
+"url": "https://leg.colorado.gov/bill_files/111236/download",
+"calibration_relationship": "held_out",
+"reform_framework": "policy_ref",
+"metric": "revenue_change",
+"latest": {
+"value": -701847730.2448559,
+"status_effective": "comparable",
+"dataset": "acs_local",
+"release": "buildo-acs-local",
+"policyengine_variables": []
+},
+"results": [
+{
+"value": -612658460.60705
+}
+]
+},
+{
+"claim_id": "1c794b47fc5dc528a337",
+"source": "fns_snap_rates",
+"country": "US",
+"name": "People eligible for SNAP, Georgia",
+"geography": "GA",
+"external_value": 1534743.0,
+"value_kind": "count",
+"url": "https://www.fns.usda.gov/research/snap/state-participation-rates/2022",
+"calibration_relationship": "held_out",
+"reform_framework": "baseline",
+"metric": "eligible_count",
+"latest": {
+"value": 1311904.7325100824,
+"status_effective": "constructed",
+"release": "spm-20260915",
+"policyengine_variables": [
+"is_snap_eligible",
+"snap",
+"is_snap_excluded_member",
+"is_tanf_non_cash_eligible",
+"takes_up_snap_if_eligible",
+"state_code_str"
+]
+},
+"results": [
+{
+"value": 1311904.7325100824
+}
+]
+},
+{
+"claim_id": "23a4533f823c7b1a1cc5",
+"source": "ga_fiscal_note",
+"country": "US",
+"name": "GA HB1001 — income tax rate cut (5.19% → 4.99%)",
+"geography": "GA",
+"external_value": -680000000.0,
+"value_kind": "usd",
+"url": "https://opb.georgia.gov/document/fiscal-notes-2026/lc-59-0226-ec-revised/download",
+"calibration_relationship": "held_out",
+"reform_framework": "policy_ref",
+"metric": "revenue_change",
+"latest": {
+"value": -697798094.0121136,
+"status_effective": "constructed",
+"dataset": "acs_local",
+"release": "buildo-acs-local",
+"policyengine_variables": []
+},
+"results": [
+{
+"value": -647773374.1825256
+}
+]
+},
+{
+"claim_id": "f5d8c07a7503e0f13d55",
+"source": "pwbm",
+"country": "US",
+"name": "Ending taxation of Social Security benefits",
+"geography": "US",
+"external_value": -60000000000.0,
+"value_kind": "usd",
+"url": "https://budgetmodel.wharton.upenn.edu/p/2025-02-07-eliminating-income-taxes-on-social-security-benefits/",
+"calibration_relationship": "held_out",
+"reform_framework": "policy_ref",
+"metric": "revenue_change",
+"latest": {
+"value": -102370343777.0,
+"status_effective": "constructed",
+"release": "spm-20260915",
+"policyengine_variables": []
+},
+"results": [
+{
+"value": -102121875631.0
+}
+]
+},
+{
+"claim_id": "813dcc8b880813c74c72",
+"source": "pwbm",
+"country": "US",
+"name": "Ending taxation of Social Security benefits",
+"geography": "US",
+"external_value": -116000000000.0,
+"value_kind": "usd",
+"url": "https://budgetmodel.wharton.upenn.edu/p/2025-02-07-eliminating-income-taxes-on-social-security-benefits/",
+"calibration_relationship": "held_out",
+"reform_framework": "policy_ref",
+"metric": "revenue_change",
+"latest": {
+"value": -114313256644.0,
+"status_effective": "constructed",
+"release": "spm-20260915",
+"policyengine_variables": []
+},
+"results": [
+{
+"value": -114046325481.0
+}
+]
+},
+{
+"claim_id": "4c1e51a09563b19229d8",
+"source": "jct",
+"country": "US",
+"name": "jct.tax_expenditures.cy2024.self_employed_pension_contribution_deduction.revenue_loss",
+"geography": "US",
+"external_value": 16600000000.0,
+"value_kind": "usd",
+"url": "",
+"calibration_relationship": "consumed_as_target",
+"reform_framework": "baseline",
+"metric": "tax_expenditure",
+"latest": {
+"value": 206886798.6985014,
+"status_effective": "constructed",
+"release": "spm-20260915",
+"policyengine_variables": []
+},
+"results": [
+{
+"value": 206886798.6985014
+}
+]
+}
+]
+}
