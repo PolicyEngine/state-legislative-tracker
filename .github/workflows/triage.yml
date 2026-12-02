@@ -1,14 +1,22 @@
 name: Triage Unscored Bills
 
-# On-demand modelability scoring for unscored bills (confidence_score=0),
-# state or federal. The daily pipeline also runs this on day 3, but this lets
-# it run standalone — e.g. after a discovery run that inserted new bills but
-# whose triage step was skipped.
+# On-demand triage (scripts/triage_core.py) for unscored bills
+# (confidence_score=0), state or federal. The daily pipeline also runs this
+# on day 3, but this lets it run standalone, e.g. after a discovery run that
+# inserted new bills but whose triage step was skipped.
+#
+# With backtest_sample set, it instead runs scripts/triage_backtest.py: it
+# re-scores the analyzed 2026 bills and a sample of the rest, writes nothing
+# to the database, and uploads the results as an artifact.
 on:
   workflow_dispatch:
     inputs:
       limit:
         description: "Max bills to score (blank = all unscored)"
+        required: false
+        type: string
+      backtest_sample:
+        description: "Backtest instead: how many unanalyzed 2026 bills to sample (blank = no backtest)"
         required: false
         type: string
 
@@ -20,6 +28,8 @@ jobs:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      LIMIT: ${{ inputs.limit }}
+      BACKTEST_SAMPLE: ${{ inputs.backtest_sample }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -29,13 +39,24 @@ jobs:
         with:
           python-version: "3.11"
 
+      # policyengine-us without its dependencies: triage reads only its
+      # parameter files, never imports the model.
       - name: Install dependencies
-        run: pip install supabase "anthropic>=1.9"
+        run: |
+          pip install supabase "anthropic>=1.9" pyyaml pypdf requests
+          pip install --no-deps policyengine-us
 
       - name: Triage unscored bills
-        run: |
-          if [ -n "${{ inputs.limit }}" ]; then
-            python scripts/auto_triage.py --limit ${{ inputs.limit }}
-          else
-            python scripts/auto_triage.py
-          fi
+        if: env.BACKTEST_SAMPLE == ''
+        run: python scripts/auto_triage.py ${LIMIT:+--limit "$LIMIT"}
+
+      - name: Backtest triage v2 against the 2026 bills
+        if: env.BACKTEST_SAMPLE != ''
+        run: python scripts/triage_backtest.py --sample "$BACKTEST_SAMPLE" --out backtest
+
+      - name: Upload backtest results
+        if: env.BACKTEST_SAMPLE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: triage-backtest
+          path: backtest/

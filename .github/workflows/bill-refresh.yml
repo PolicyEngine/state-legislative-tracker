@@ -49,8 +49,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      # policyengine-us without its dependencies: triage reads only its
+      # parameter files, never imports the model.
       - name: Install dependencies
-        run: pip install requests supabase "anthropic>=1.9"
+        run: |
+          pip install requests supabase "anthropic>=1.9" pyyaml pypdf
+          pip install --no-deps policyengine-us
 
       - name: Determine phase
         id: phase

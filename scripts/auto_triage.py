@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Auto-triage unscored bills using Claude API.
+Auto-triage unscored bills using Claude API (triage v2, scripts/triage_core.py).
 
-Scores bills on modelability (0-100) based on PolicyEngine parameter structure,
-then updates per-state GitHub issues with the current triage state.
+Scores each bill's modelability (0-100) and priority (0-100) from its text and
+the state's policyengine-us parameter list, then updates the per-state GitHub
+issues. /triage-bills runs the same scoring with --propose and --apply, so a
+person approves the scores before they are saved.
 
 Usage:
     pip install supabase "anthropic>=1.9"
@@ -15,6 +17,13 @@ Usage:
     python scripts/auto_triage.py
     python scripts/auto_triage.py --limit 10
     python scripts/auto_triage.py --dry-run
+    python scripts/auto_triage.py --state GA --propose proposals.json   # score, save nothing
+    python scripts/auto_triage.py --apply proposals.json                # save approved scores
+    python scripts/auto_triage.py --retriage-changed --limit 50          # rescore changed texts
+
+policyengine-us must be installed for the parameter list
+(`pip install --no-deps policyengine-us` is enough), and pyyaml and pypdf
+for the list and PDF bill texts.
 """
 
 import os
@@ -22,131 +31,139 @@ import sys
 import json
 import argparse
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from anthropic import Anthropic
 from supabase import create_client
 
 from bill_identity import is_encoded
+from triage_core import (
+    fetch_bill_text,
+    parameter_index,
+    save_triage,
+    triage_bill,
+)
 
-SCORING_PROMPT = """You are scoring U.S. legislative bills (state or federal) for PolicyEngine modelability.
-
-PolicyEngine is a microsimulation model of HOUSEHOLD tax/benefit policy, at both
-the federal and state levels. Bills that change existing parameters are easy to
-model (parametric). Bills that need new variables, formulas, or programs are
-harder (structural). Federal household tax and benefit programs (individual income
-tax, EITC, CTC, SNAP, SSI, ACA premium tax credits, Social Security taxation,
-payroll tax) are especially well covered.
-
-SCOPE: PolicyEngine models taxes and benefits paid or received by HOUSEHOLDS and
-INDIVIDUALS. It does NOT model corporate or business income taxes, windfall-profits
-taxes, excise taxes, tariffs, capital/financial-institution taxes, or purely
-administrative/procedural/enforcement changes. Score anything outside household
-tax-and-benefit scope 0-19 not_modelable, even if it is nominally a "tax" bill.
-
-Score each bill 0-100:
-
-- **80-100 parametric**: Changes only the VALUE of an existing PE parameter
-  (tax rate, credit percentage, threshold, standard deduction amount, EITC match).
-  The parameter structure must already exist.
-- **50-79 structural**: Adds/removes brackets, creates new credits, or restructures
-  existing programs. Requires new parameter entries or formulas.
-- **20-49 structural**: Entirely new program or complex eligibility rules needing
-  significant new code.
-- **0-19 not_modelable**: Purely administrative, procedural, enforcement, or
-  out-of-scope. This includes corporate/business/windfall/excise taxes, tariffs,
-  benefit-fraud or benefit-replacement procedures, occupation-specific rules,
-  theft/casualty, niche credits (conservation/long-term-care), disaster-specific,
-  and trust taxation.
-
-Key distinctions:
-- "Adding a new bracket" = structural (50-79), even though brackets are parameters
-- "Reducing the top rate from 5% to 4%" = parametric (80-100)
-- "New child tax credit" = structural (50-79)
-- "Exempt overtime/tips" = structural (50-79), needs new exclusion variable
-- "Windfall profits tax on oil companies" = not_modelable (0-19), corporate tax
-- "Replacing stolen SNAP benefits" = not_modelable (0-19), procedural not parametric
-
-Return ONLY valid JSON (no markdown, no prose):
-{"score": <int>, "reform_type": "parametric|structural|unknown", "reasoning": "<one sentence>"}"""
+BASE_COLUMNS = (
+    "bill_id, state, bill_number, session_name, title, description, status, "
+    "last_action, last_action_date, legiscan_url, matched_query"
+)
+# From migrations 009 (import) and 011 (triage v2); read when present.
+EXTRA_COLUMNS = ", sponsors, bill_text_url, bill_text_sha256"
 
 
-def score_bill(client, bill):
-    """Score a single bill using Claude."""
-    jurisdiction = "Federal (U.S. Congress)" if bill["state"] == "US" else f"State: {bill['state']}"
-    user_msg = f"""Jurisdiction: {jurisdiction}
-Bill: {bill['state']} {bill['bill_number']}
-Title: {bill['title']}
-Description: {bill.get('description', '') or bill['title']}
+def select_bills(supabase, build):
+    """Run a processed_bills query with the 009/011 columns, falling back to
+    the base columns when those migrations aren't applied yet."""
+    try:
+        return build(BASE_COLUMNS + EXTRA_COLUMNS).execute().data
+    except Exception as e:
+        if "column" not in str(e) and "PGRST" not in str(e):
+            raise
+        return build(BASE_COLUMNS).execute().data
 
-Score this bill."""
-
-    response = client.messages.create(
-        model="claude-sonnet-5-5",
-        # Thinking counts toward max_tokens, so leave headroom above the short JSON reply.
-        max_tokens=4096,
-        output_config={"effort": "low"},
-        system=SCORING_PROMPT,
-        messages=[{"role": "user", "content": user_msg}],
-    )
-    if response.stop_reason == "refusal":
-        details = getattr(response, "stop_details", None)
-        category = getattr(details, "category", None) or "unspecified"
-        raise RuntimeError(f"Claude declined to score this bill (category: {category})")
-    if response.stop_reason == "max_tokens":
-        raise RuntimeError("Response hit max_tokens before the JSON was complete")
-    # A thinking block can precede the answer, so read text blocks by type.
-    text = "".join(b.text for b in response.content if b.type == "text").strip()
-    # Strip markdown fences if present
-    if text.startswith("```"):
-        text = text.split("```")[1]
-        if text.startswith("json"):
-            text = text[4:]
-        text = text.strip()
-    return json.loads(text)
-
-
-def fetch_unscored_bills(supabase, limit=None):
+def fetch_unscored_bills(supabase, limit=None, state=None):
     """Fetch bills that need scoring."""
     # Already-encoded bills
     encoded = supabase.table("research").select("id, legiscan_bill_id").eq("type", "bill").execute()
     encoded_ids = {r["legiscan_bill_id"] for r in encoded.data if r.get("legiscan_bill_id")}
     encoded_rids = {r["id"] for r in encoded.data}
 
-    query = supabase.table("processed_bills") \
-        .select("bill_id, state, bill_number, session_name, title, description, status, last_action, last_action_date, legiscan_url, matched_query") \
-        .eq("confidence_score", 0) \
-        .is_("skipped_reason", "null") \
-        .order("state, bill_number")
+    rows = select_bills(
+        supabase,
+        lambda cols: supabase.table("processed_bills")
+        .select(cols)
+        .eq("confidence_score", 0)
+        .is_("skipped_reason", "null")
+        .order("state, bill_number"),
+    )
 
-    result = query.execute()
-
-    bills = [b for b in result.data if not is_encoded(b, encoded_ids, encoded_rids)]
+    bills = [b for b in rows if not is_encoded(b, encoded_ids, encoded_rids)]
+    if state:
+        bills = [b for b in bills if b["state"] == state]
     if limit:
         bills = bills[:limit]
     return bills
 
 
-def save_score(supabase, bill_id, score, reform_type, reasoning):
-    """Save score to Supabase."""
-    update = {
-        "confidence_score": score,
-        "reform_type": reform_type,
-        "scoring_reasoning": reasoning,
-    }
-    if score < 20:
-        update["skipped_reason"] = "not_modelable"
-    supabase.table("processed_bills").update(update).eq("bill_id", bill_id).execute()
+def fetch_changed_bills(supabase, limit=None, state=None, session=None):
+    """Scored, unencoded bills whose current text differs from the text they
+    were triaged on (a new version or a committee substitute)."""
+    rows = select_bills(
+        supabase,
+        lambda cols: supabase.table("processed_bills")
+        .select(cols)
+        .gt("confidence_score", 0)
+        .is_("skipped_reason", "null")
+        .order("state, bill_number"),
+    )
+    encoded = supabase.table("research").select("id, legiscan_bill_id").eq("type", "bill").execute()
+    encoded_ids = {r["legiscan_bill_id"] for r in encoded.data if r.get("legiscan_bill_id")}
+    encoded_rids = {r["id"] for r in encoded.data}
+    changed = []
+    for bill in rows:
+        if state and bill["state"] != state:
+            continue
+        if not bill.get("bill_text_url") or is_encoded(bill, encoded_ids, encoded_rids):
+            continue
+        text = fetch_bill_text(bill["bill_text_url"], session=session)
+        if text and text["sha256"] != bill.get("bill_text_sha256"):
+            changed.append((bill, text))
+        if limit and len(changed) >= limit:
+            break
+    return changed
+
+
+def score_bills(client, bills, *, read_text=True, texts=None, session=None, log=print):
+    """Triage each bill; returns [(bill, result)] and an error count. Bills
+    are grouped by state so each state's cached parameter list is reused."""
+    texts = texts or {}
+    indexes = {}
+    scored, errors = [], 0
+    for i, bill in enumerate(sorted(bills, key=lambda b: (b["state"], b["bill_number"]))):
+        log(f"[{i+1}/{len(bills)}] {bill['state']} {bill['bill_number']}...", end=" ", flush=True)
+        try:
+            state = bill["state"]
+            if state not in indexes:
+                indexes[state] = parameter_index(state)
+            text = texts.get(bill["bill_id"])
+            if text is None and read_text:
+                text = fetch_bill_text(bill.get("bill_text_url"), session=session)
+            result = triage_bill(client, bill, indexes[state], text, others=bills)
+            log(
+                f"{result['confidence_score']} ({result['reform_type']}), "
+                f"priority {result['priority_score']}, "
+                f"read {result['triage_text_source']}"
+            )
+            scored.append((bill, result))
+        except Exception as e:
+            log(f"ERROR: {e}")
+            errors += 1
+    return scored, errors
 
 
 def build_issue_body(supabase, state):
     """Build the full triage issue body for a state."""
-    result = supabase.table("processed_bills") \
-        .select("bill_id, state, bill_number, session_name, title, status, last_action, last_action_date, legiscan_url, confidence_score, reform_type, scoring_reasoning") \
-        .eq("state", state) \
-        .gt("confidence_score", 0) \
-        .is_("skipped_reason", "null") \
-        .order("confidence_score", desc=True) \
-        .execute()
+    issue_columns = (
+        "bill_id, state, bill_number, session_name, title, status, last_action, "
+        "last_action_date, legiscan_url, confidence_score, reform_type, scoring_reasoning"
+    )
+
+    def issue_query(cols):
+        return (
+            supabase.table("processed_bills")
+            .select(cols)
+            .eq("state", state)
+            .gt("confidence_score", 0)
+            .is_("skipped_reason", "null")
+            .order("confidence_score", desc=True)
+        )
+
+    try:
+        rows = issue_query(issue_columns + ", priority_score").execute().data
+    except Exception as e:
+        if "column" not in str(e) and "PGRST" not in str(e):
+            raise
+        rows = issue_query(issue_columns).execute().data
 
     encoded = supabase.table("research") \
         .select("id, status, legiscan_bill_id") \
@@ -156,7 +173,11 @@ def build_issue_body(supabase, state):
     encoded_ids = {r["legiscan_bill_id"] for r in encoded.data if r.get("legiscan_bill_id")}
     encoded_rids = {r["id"] for r in encoded.data}
 
-    bills = result.data
+    # Within each band, the higher-priority bills come first.
+    bills = sorted(
+        rows,
+        key=lambda b: (-(b["confidence_score"] // 10), -(b.get("priority_score") or 0)),
+    )
     today = datetime.now().strftime("%Y-%m-%d")
 
     checklist_lines = []
@@ -172,11 +193,13 @@ def build_issue_body(supabase, state):
     def row(b):
         title_short = b["title"][:80]
         action = f"{(b.get('last_action') or '')[:40]} {b.get('last_action_date') or ''}"
-        return f"| {b['bill_number']} | {b['confidence_score']} | {b['reform_type'] or '?'} | {title_short} | {action.strip()} | [View]({b['legiscan_url']}) |"
+        priority = b.get("priority_score")
+        priority = "—" if priority is None else priority
+        return f"| {b['bill_number']} | {b['confidence_score']} | {priority} | {b['reform_type'] or '?'} | {title_short} | {action.strip()} | [View]({b['legiscan_url']}) |"
 
     body = f"""## {state} Bill Triage
 
-Tracked bills for {state}, scored for PolicyEngine modelability.
+Tracked bills for {state}, scored for PolicyEngine modelability (Score) and how much an analysis would matter (Priority, 0-100).
 Last updated: {today}
 
 ### Encoding progress
@@ -184,20 +207,20 @@ Last updated: {today}
 
 ### Ready to Encode (score 80-100)
 
-| Bill | Score | Type | Title | Last Action | Link |
-|------|-------|------|-------|-------------|------|
+| Bill | Score | Priority | Type | Title | Last Action | Link |
+|------|-------|----------|------|-------|-------------|------|
 {chr(10).join(row(b) for b in high) if high else '_None_'}
 
 ### May Need Work (score 50-79)
 
-| Bill | Score | Type | Title | Last Action | Link |
-|------|-------|------|-------|-------------|------|
+| Bill | Score | Priority | Type | Title | Last Action | Link |
+|------|-------|----------|------|-------|-------------|------|
 {chr(10).join(row(b) for b in med) if med else '_None_'}
 
 ### Needs Review (score 20-49)
 
-| Bill | Score | Type | Title | Last Action | Link |
-|------|-------|------|-------|-------------|------|
+| Bill | Score | Priority | Type | Title | Last Action | Link |
+|------|-------|----------|------|-------|-------------|------|
 {chr(10).join(row(b) for b in low) if low else '_None_'}
 
 ---
@@ -237,66 +260,90 @@ def upsert_issue(repo, state, body):
         return num, "created"
 
 
+def write_scores(supabase, scored, dry_run):
+    now = datetime.now(timezone.utc).isoformat()
+    states = set()
+    for bill, result in scored:
+        if not dry_run:
+            save_triage(supabase, bill["bill_id"], result, now)
+            states.add(bill["state"])
+    return states
+
+
+def update_issues(supabase, repo, states):
+    print(f"\nUpdating GitHub issues for {len(states)} states...")
+    for state in sorted(states):
+        try:
+            body, high, med, low = build_issue_body(supabase, state)
+            num, action = upsert_issue(repo, state, body)
+            print(f"  [{state}] {action} #{num} (high: {high}, med: {med}, low: {low})")
+        except Exception as e:
+            print(f"  [{state}] ERROR: {e}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, help="Max bills to score")
+    parser.add_argument("--state", help="Only this state's bills (two-letter code)")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--repo", default="PolicyEngine/state-legislative-tracker")
     parser.add_argument("--skip-issues", action="store_true", help="Only score, skip GitHub issue updates")
+    parser.add_argument("--no-text", action="store_true", help="Score from title and summary only")
+    parser.add_argument("--propose", metavar="FILE", help="Score and write proposals to FILE; save nothing")
+    parser.add_argument("--apply", metavar="FILE", help="Save the (approved, possibly edited) proposals in FILE")
+    parser.add_argument(
+        "--retriage-changed",
+        action="store_true",
+        help="Rescore scored bills whose bill text changed since they were triaged",
+    )
     args = parser.parse_args()
 
-    for var in ["ANTHROPIC_API_KEY", "SUPABASE_URL", "SUPABASE_KEY"]:
+    needed = ["SUPABASE_URL", "SUPABASE_KEY"] + ([] if args.apply else ["ANTHROPIC_API_KEY"])
+    for var in needed:
         if not os.environ.get(var):
             print(f"Error: {var} not set")
             return 1
 
     supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-    client = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    state = args.state.upper() if args.state else None
 
-    bills = fetch_unscored_bills(supabase, limit=args.limit)
-    print(f"Found {len(bills)} unscored bills")
+    if args.apply:
+        proposals = json.loads(open(args.apply).read())
+        scored = [(p["bill"], p["result"]) for p in proposals if not p.get("skip")]
+        states = write_scores(supabase, scored, dry_run=False)
+        print(f"Saved {len(scored)} approved scores")
+        if not args.skip_issues and states:
+            update_issues(supabase, args.repo, states)
+        return 0
+
+    client = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    texts = {}
+    if args.retriage_changed:
+        changed = fetch_changed_bills(supabase, limit=args.limit, state=state)
+        bills = [bill for bill, _ in changed]
+        texts = {bill["bill_id"]: text for bill, text in changed}
+        print(f"Found {len(bills)} bills whose text changed since triage")
+    else:
+        bills = fetch_unscored_bills(supabase, limit=args.limit, state=state)
+        print(f"Found {len(bills)} unscored bills")
 
     if not bills:
         print("Nothing to triage.")
         return 0
 
-    affected_states = set()
-    scored = 0
-    errors = 0
+    scored, errors = score_bills(client, bills, read_text=not args.no_text, texts=texts)
+    print(f"\nScored: {len(scored)}, Errors: {errors}")
 
-    for i, bill in enumerate(bills):
-        print(f"[{i+1}/{len(bills)}] {bill['state']} {bill['bill_number']}...", end=" ", flush=True)
-        try:
-            result = score_bill(client, bill)
-            score = int(result["score"])
-            reform_type = result["reform_type"]
-            reasoning = result["reasoning"][:500]
-
-            print(f"{score} ({reform_type})")
-
-            if not args.dry_run:
-                save_score(supabase, bill["bill_id"], score, reform_type, reasoning)
-                affected_states.add(bill["state"])
-
-            scored += 1
-        except Exception as e:
-            print(f"ERROR: {e}")
-            errors += 1
-
-    print(f"\nScored: {scored}, Errors: {errors}")
-
-    if args.dry_run or args.skip_issues or not affected_states:
+    if args.propose:
+        with open(args.propose, "w") as f:
+            json.dump([{"bill": b, "result": r} for b, r in scored], f, indent=1, default=str)
+        print(f"Wrote {len(scored)} proposals to {args.propose}; nothing saved")
         return 0
 
-    print(f"\nUpdating GitHub issues for {len(affected_states)} states...")
-    for state in sorted(affected_states):
-        try:
-            body, high, med, low = build_issue_body(supabase, state)
-            num, action = upsert_issue(args.repo, state, body)
-            print(f"  [{state}] {action} #{num} (high: {high}, med: {med}, low: {low})")
-        except Exception as e:
-            print(f"  [{state}] ERROR: {e}")
-
+    states = write_scores(supabase, scored, args.dry_run)
+    if args.dry_run or args.skip_issues or not states:
+        return 0
+    update_issues(supabase, args.repo, states)
     return 0
 
 
