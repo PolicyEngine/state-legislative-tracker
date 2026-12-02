@@ -20,3 +20,20 @@ export function datasetLabel(name, version) {
     href: 'https://github.com/PolicyEngine/policyengine-us-data',
   };
 }
+
+// The dataset labels the analysis footer shows: one per year when the years of
+// a multi-year analysis ran on different datasets (each year records its own;
+// an explicit --state-dataset can split them), otherwise the stored row's.
+export function datasetLabels(impacts) {
+  const years = Object.keys(impacts?.impactsByYear || {}).sort();
+  const entries = years.map((year) => impacts.impactsByYear[year] || {});
+  const distinct = new Set(entries.map((e) => `${e.datasetName}|${e.datasetVersion}`));
+  if (years.length > 1 && entries.every((e) => e.datasetVersion) && distinct.size > 1) {
+    return entries.map((entry, i) => {
+      const label = datasetLabel(entry.datasetName, entry.datasetVersion);
+      return { ...label, text: `${years[i]}: ${label.text}` };
+    });
+  }
+  const root = datasetLabel(impacts?.datasetName, impacts?.datasetVersion);
+  return root ? [root] : [];
+}

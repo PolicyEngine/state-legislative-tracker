@@ -1,4 +1,4 @@
-import { datasetLabel } from './datasetLabel';
+import { datasetLabel, datasetLabels } from './datasetLabel';
 
 describe('datasetLabel', () => {
   it('names the ACS local-area build a new score ran on', () => {
@@ -24,5 +24,47 @@ describe('datasetLabel', () => {
   it('names nothing without a version', () => {
     expect(datasetLabel('microcosm-us-2024-local', null)).toBeNull();
     expect(datasetLabel('policyengine-us-data', '')).toBeNull();
+  });
+});
+
+const ACS_VERSION = 'populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z';
+
+describe('datasetLabels', () => {
+  it('names each year when the years ran on different datasets', () => {
+    const impacts = {
+      datasetName: 'microcosm-us-2024-local',
+      datasetVersion: ACS_VERSION,
+      impactsByYear: {
+        2027: { datasetName: 'microcosm-us-2024-local', datasetVersion: ACS_VERSION },
+        2026: { datasetName: 'policyengine-us-data', datasetVersion: '1.67.0' },
+      },
+    };
+    expect(datasetLabels(impacts).map((label) => label.text)).toEqual([
+      '2026: -us-data:v1.67.0',
+      '2027: -microcosm:acs-local-766b7c7',
+    ]);
+  });
+
+  it('names the stored dataset once when every year shares it', () => {
+    const impacts = {
+      datasetName: 'policyengine-us-data',
+      datasetVersion: '1.67.0',
+      impactsByYear: {
+        2026: { datasetName: 'policyengine-us-data', datasetVersion: '1.67.0' },
+        2027: { datasetName: 'policyengine-us-data', datasetVersion: '1.67.0' },
+      },
+    };
+    expect(datasetLabels(impacts).map((label) => label.text)).toEqual(['-us-data:v1.67.0']);
+  });
+
+  it('falls back to the stored dataset when years record none', () => {
+    const impacts = {
+      datasetName: 'policyengine-us-data',
+      datasetVersion: '1.48.0',
+      impactsByYear: { 2026: {}, 2027: {} },
+    };
+    expect(datasetLabels(impacts).map((label) => label.text)).toEqual(['-us-data:v1.48.0']);
+    expect(datasetLabels({ datasetVersion: '1.48.0' })).toHaveLength(1);
+    expect(datasetLabels(null)).toEqual([]);
   });
 });

@@ -109,7 +109,7 @@ def test_legacy_source_is_the_119th_congress_us_data_files():
     assert source["district_congress"] == 119
     assert source["repo_id"] == "policyengine/policyengine-us-data"
     assert source["filename"].format(state="TX") == "states/TX.h5"
-    assert source["revision"] == "21280dca5995e978d706740a8a4b9b7860cfd7b6"
+    assert source["revision"] == "6c57bd6043d7ead3ea3e9bcc51ac509732a67cfe"
     assert ci.state_dataset_version(source) == "9.9.9"
 
 
@@ -170,6 +170,35 @@ def test_multi_year_write_tags_the_new_year_and_leaves_old_years_alone():
     assert notes["district_congress"] == 120
     assert notes["impacts_by_year"]["2027"]["districtCongress"] == 120
     assert "districtCongress" not in notes["impacts_by_year"]["2026"]
+
+
+def test_multi_year_write_records_each_years_dataset():
+    existing = {
+        "dataset_name": "policyengine-us-data",
+        "dataset_version": "1.67.0",
+        "model_notes": {
+            "analysis_year": 2026,
+            "impacts_by_year": {
+                "2026": {"budgetaryImpact": {}},
+                "2025": {"datasetName": "other-data", "datasetVersion": "0.1"},
+            },
+        },
+    }
+    supabase = FakeSupabase(existing)
+    ci.write_to_supabase(
+        supabase, "tx-test", _impacts(119), {"p": 1}, 2027, multi_year=True,
+        dataset={"name": "microcosm-us-2024-local", "version": ACS_766B7C7},
+    )
+    record = supabase.reform_impacts.upserts[-1]
+    years = record["model_notes"]["impacts_by_year"]
+    assert years["2027"]["datasetName"] == "microcosm-us-2024-local"
+    assert years["2027"]["datasetVersion"] == ACS_766B7C7
+    # A year written before years recorded their dataset takes the stored
+    # row's; a year that recorded one keeps it.
+    assert years["2026"]["datasetName"] == "policyengine-us-data"
+    assert years["2026"]["datasetVersion"] == "1.67.0"
+    assert years["2025"]["datasetName"] == "other-data"
+    assert record["dataset_name"] == "microcosm-us-2024-local"
 
 
 def test_multi_year_write_without_districts_drops_the_root_tag():
@@ -244,6 +273,64 @@ def test_a_stored_acs_local_score_stays_on_it():
         {"id": "ky-hb1-2027", "computed": True, "dataset_name": "microcosm-us-2024-local"}
     )
     assert source["name"] == "acs-local-766b7c7"
+
+
+ACS_766B7C7 = "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
+
+
+@pytest.fixture
+def later_acs_build(monkeypatch):
+    """A later ACS local-area build that has become the default."""
+    monkeypatch.setitem(
+        ci.STATE_DATASETS,
+        "acs-local-later",
+        {**ci.STATE_DATASETS["acs-local-766b7c7"], "dataset_version": "populace-us-2024-later"},
+    )
+    monkeypatch.setattr(ci, "DEFAULT_STATE_DATASET", "acs-local-later")
+
+
+def test_a_stored_acs_local_score_stays_on_its_own_build(later_acs_build):
+    stored = {
+        "id": "ky-hb1-2027",
+        "computed": True,
+        "dataset_name": "microcosm-us-2024-local",
+        "dataset_version": ACS_766B7C7,
+    }
+    source, why = ci.choose_state_dataset(stored)
+    assert source["name"] == "acs-local-766b7c7"
+    assert "acs-local-766b7c7" in why and "matched on its version" in why
+    # A new score takes the later default.
+    assert ci.choose_state_dataset({"id": "ky-hb2-2027"})[0]["name"] == "acs-local-later"
+
+
+def test_a_stored_build_no_source_lists_is_an_error():
+    stored = {
+        "id": "ky-hb1-2027",
+        "computed": True,
+        "dataset_name": "microcosm-us-2024-local",
+        "dataset_version": "populace-us-2024-retired-build",
+    }
+    with pytest.raises(ValueError, match="no\\s+longer lists"):
+        ci.choose_state_dataset(stored)
+
+
+def test_a_stored_2026_score_matches_on_its_name_whatever_the_package_version():
+    stored = {"id": "ks-hb2620", "computed": True,
+              "dataset_name": "policyengine-us-data", "dataset_version": "1.67.0"}
+    source, why = ci.choose_state_dataset(stored)
+    assert source["name"] == "us-data-cd119"
+    assert why == (
+        "keeps its stored score's source, us-data-cd119 "
+        "(stored: policyengine-us-data 1.67.0; matched on its name)"
+    )
+
+
+def test_a_score_from_before_the_tracker_recorded_state_files_names_the_source():
+    stored = {"id": "ga-hb1", "computed": True, "dataset_name": "enhanced_cps_2024"}
+    source, why = ci.choose_state_dataset(stored)
+    assert source["name"] == "us-data-cd119"
+    assert why.startswith("keeps its stored score's source, us-data-cd119 (stored: enhanced_cps_2024;")
+    assert "before the tracker recorded" in why
 
 
 def test_an_explicit_choice_wins(monkeypatch):
@@ -322,8 +409,22 @@ def test_a_legacy_dataset_opens_as_its_path():
 def test_missing_parent_ids_become_unknown():
     import pandas as pd
 
-    person = pd.DataFrame({"parent_1_id": [3.0, None], "parent_2_id": [None, None], "age": [9, 40]})
+    person = pd.DataFrame({"parent_1_id": [3.0, None], "parent_2_id": [float("nan")] * 2, "age": [9, 40]})
     ci.fill_missing_parent_ids(person)
     assert person["parent_1_id"].tolist() == [3, 0]
     assert person["parent_2_id"].tolist() == [0, 0]
     assert str(person["parent_1_id"].dtype) == "int64"
+
+
+# ---- At-large district numbers ---------------------------------------------
+
+
+def test_an_at_large_states_district_00_reads_as_district_1():
+    import numpy as np
+
+    # Microcosm numbers Alaska's one district 200; the map expects 201.
+    geoids = np.array([200, 200, 201])
+    assert ci.at_large_district_geoids(geoids, 2, 1).tolist() == [201, 201, 201]
+    # States with several districts pass through, including any 00.
+    kansas = np.array([2000, 2001, 2004])
+    assert ci.at_large_district_geoids(kansas, 20, 4).tolist() == [2000, 2001, 2004]
