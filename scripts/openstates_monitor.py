@@ -22,11 +22,19 @@ Usage:
     # Dry run (show what would be saved, don't write to Supabase)
     python scripts/openstates_monitor.py --dry-run
 
+    # Backfill the 2027 sessions' prefiles, capped at 120 requests
+    python scripts/openstates_monitor.py --since 2026-11-01 --max-requests 120
+
 Get a free API key at: https://openstates.org/accounts/signup/
 
 Rate limits (free tier): 10 requests/min, 250 requests/day.
-A single-state scan uses ~11 requests (one per query).
-An all-states scan uses ~11 requests (queries search all states by default).
+An all-states scan uses one request per query page plus one for the
+legislative sessions; --max-requests stops the scan before the daily
+quota runs out (the status refresh shares it).
+
+Each bill is read with its sponsorships, abstracts, versions and sources,
+so a processed bill carries its sponsors, introduced date and a bill text
+link, which App v3's bill overview shows.
 """
 
 import os
@@ -36,7 +44,7 @@ import hashlib
 import argparse
 import time
 import requests
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bill_identity import ProcessedBills
 
@@ -46,19 +54,37 @@ OPENSTATES_API_KEY = os.environ.get("OPENSTATES_API_KEY")
 OPENSTATES_BASE_URL = "https://v3.openstates.org"
 
 # Search queries for PolicyEngine-relevant bills
+# Search queries for PolicyEngine-relevant bills, in priority order: when
+# --max-requests runs out, the queries at the end are the ones skipped.
 SEARCH_QUERIES = [
     "income tax rate",
     "flat tax",
     "child tax credit",
-    "child and dependent care credit",
-    "personal exemption",
     "earned income tax credit",
-    "EITC",
-    "SNAP benefits",
-    "tax rebate",
     "standard deduction",
     "tax bracket",
+    "personal exemption",
+    "child and dependent care credit",
+    "tax rebate",
+    "retirement income",
+    "social security income tax",
+    "property tax credit",
+    "renters credit",
+    "working families tax credit",
+    "overtime income tax",
+    "tip income",
+    "SNAP benefits",
+    "EITC",
 ]
+
+# OpenStates fields read with each bill (one request per page either way).
+BILL_INCLUDES = ["sponsorships", "abstracts", "versions", "sources"]
+
+# Default discovery window: bills OpenStates created in the last N days.
+# The pipeline runs this every third day, so 45 days leaves room for missed
+# runs; --since sets an explicit date for a backfill.
+DEFAULT_SINCE_DAYS = 45
+DEFAULT_MAX_REQUESTS = 150
 
 # All 50 US states + DC — OpenStates uses lowercase jurisdiction names
 ALL_US_STATES = [
@@ -105,10 +131,34 @@ TARGET_SESSION_YEAR = int(
 
 # ============== OpenStates API ==============
 
+class RequestBudget:
+    """Counts OpenStates requests and refuses one past the cap."""
+
+    def __init__(self, cap=None):
+        self.cap = cap
+        self.used = 0
+
+    def exhausted(self):
+        return self.cap is not None and self.used >= self.cap
+
+    def spend(self):
+        if self.exhausted():
+            raise BudgetExhausted(f"request budget of {self.cap} used")
+        self.used += 1
+
+
+class BudgetExhausted(Exception):
+    pass
+
+
+BUDGET = RequestBudget()
+
+
 def openstates_request(endpoint, params=None, max_retries=3):
     """Make a request to the OpenStates API v3 with retry on rate limit."""
     if not OPENSTATES_API_KEY:
         raise ValueError("OPENSTATES_API_KEY environment variable not set")
+    BUDGET.spend()
 
     headers = {"X-API-KEY": OPENSTATES_API_KEY}
     url = f"{OPENSTATES_BASE_URL}{endpoint}"
@@ -143,7 +193,7 @@ def openstates_request(endpoint, params=None, max_retries=3):
     return response.json()
 
 
-def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20, max_pages=10):
+def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20, max_pages=10, since=None):
     """
     Search for bills via OpenStates API.
 
@@ -153,6 +203,7 @@ def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20,
         session: Session identifier (e.g., "2025-2026")
         per_page: Results per page (max 20 on free tier)
         max_pages: Maximum number of pages to fetch
+        since: Only bills OpenStates created on or after this ISO date
 
     Returns:
         List of bill dicts from OpenStates
@@ -162,7 +213,8 @@ def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20,
         "per_page": per_page,
         "sort": "updated_desc",
         # Only get bills from recent sessions (avoids old 2017-2018 results)
-        "created_since": f"{TARGET_SESSION_YEAR - 1}-01-01",
+        "created_since": since or f"{TARGET_SESSION_YEAR - 1}-01-01",
+        "include": BILL_INCLUDES,
     }
     if jurisdiction:
         params["jurisdiction"] = jurisdiction
@@ -173,6 +225,9 @@ def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20,
 
     for page in range(1, max_pages + 1):
         params["page"] = page
+        if BUDGET.exhausted():
+            print(f"  Request budget used; stopping '{query}' at page {page}")
+            break
         try:
             data = openstates_request("/bills", params)
             results = data.get("results", [])
@@ -194,13 +249,107 @@ def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20,
     return all_results
 
 
+# ============== Legislative sessions ==============
+
+def fetch_sessions():
+    """Each state's legislative sessions from OpenStates, in one request.
+
+    Returns {state code: {session identifier: session dict}}, where a
+    session dict holds name, classification ("primary" or "special"),
+    start_date and end_date. An empty dict when the request fails: bills
+    are then saved without session dates.
+    """
+    try:
+        data = openstates_request(
+            "/jurisdictions",
+            {
+                "classification": "state",
+                "include": "legislative_sessions",
+                "per_page": 52,
+            },
+        )
+    except Exception as e:
+        print(f"Warning: could not read legislative sessions: {e}")
+        return {}
+    return sessions_by_state(data.get("results", []))
+
+
+def sessions_by_state(jurisdictions):
+    """{state code: {identifier: session}} from /jurisdictions results."""
+    out = {}
+    for j in jurisdictions:
+        state = STATE_ABBR.get(j.get("name", ""))
+        if not state:
+            continue
+        out[state] = {
+            s["identifier"]: s
+            for s in j.get("legislative_sessions", [])
+            if s.get("identifier")
+        }
+    return out
+
+
 # ============== Normalize to processed_bills format ==============
 
-def normalize_bill(os_bill):
+def bill_sponsors(os_bill):
+    """Sponsors as stored: primary sponsors first, each with party and district
+    when OpenStates links the sponsor to a person."""
+    sponsors = []
+    for sp in os_bill.get("sponsorships") or []:
+        person = sp.get("person") or {}
+        role = person.get("current_role") or {}
+        sponsors.append(
+            {
+                "name": sp.get("name") or person.get("name") or "",
+                "primary": bool(sp.get("primary")),
+                "classification": sp.get("classification") or "",
+                "entity_type": sp.get("entity_type") or "",
+                "party": person.get("party") or None,
+                "district": role.get("district") or None,
+                "chamber": role.get("org_classification") or None,
+            }
+        )
+    sponsors.sort(key=lambda s: not s["primary"])
+    return sponsors
+
+
+def bill_text_url(os_bill):
+    """A link to the bill's text: the latest version's PDF or HTML, else its
+    first source page, else None."""
+    versions = sorted(
+        os_bill.get("versions") or [], key=lambda v: v.get("date") or ""
+    )
+    for version in reversed(versions):
+        links = version.get("links") or []
+        for media in ("application/pdf", "text/html"):
+            for link in links:
+                if link.get("media_type") == media and link.get("url"):
+                    return link["url"]
+        for link in links:
+            if link.get("url"):
+                return link["url"]
+    for source in os_bill.get("sources") or []:
+        if source.get("url"):
+            return source["url"]
+    return None
+
+
+def session_fields(state, session_identifier, sessions):
+    """Session dates and kind for a bill, from fetch_sessions() output."""
+    session = (sessions.get(state) or {}).get(session_identifier) or {}
+    return {
+        "session_start_date": session.get("start_date") or None,
+        "session_end_date": session.get("end_date") or None,
+        "session_classification": session.get("classification") or None,
+    }
+
+
+def normalize_bill(os_bill, sessions=None):
     """
     Convert an OpenStates bill dict to our processed_bills format.
 
-    OpenStates fields -> processed_bills columns.
+    OpenStates fields -> processed_bills columns. ``sessions`` is
+    fetch_sessions() output; without it the session dates stay empty.
     """
     jurisdiction = os_bill.get("jurisdiction", {})
     jurisdiction_name = jurisdiction.get("name", "")
@@ -255,6 +404,11 @@ def normalize_bill(os_bill):
         "legiscan_url": openstates_url,  # Reuses legacy column name for source URL
         "source": "openstates",
         "source_id": os_id,
+        # App v3's bill overview: who introduced it, when, and its text.
+        "sponsors": bill_sponsors(os_bill),
+        "introduced_date": os_bill.get("first_action_date") or None,
+        "bill_text_url": bill_text_url(os_bill),
+        **session_fields(state_abbr, session, sessions or {}),
     }
 
 
@@ -302,6 +456,25 @@ def is_relevant_bill(bill):
         "personal exemption",
         "working families tax credit", "working families credit",
         "snap benefit", "food stamp",
+        "retirement income", "pension income", "pension exclusion",
+        "social security benefits", "social security income",
+        "renter's credit", "renters' credit", "renters credit", "rent rebate",
+        "overtime", "tip income", "qualified tips",
+        "income tax credit", "income tax exemption", "income tax deduction",
+        "income tax rebate",
+    ]
+
+    # Phrases that name a household income tax or credit change outright.
+    # They are kept even when an exclusion below would match: a property tax
+    # credit claimed on the income tax return, an income tax surcharge, or a
+    # military retirement exclusion is in scope; property tax levies,
+    # business surcharges and military benefits generally are not.
+    always_relevant = [
+        "property tax credit", "property tax relief credit", "homestead credit",
+        "homestead property tax credit", "circuit breaker",
+        "income tax surcharge", "surcharge on income",
+        "military retirement", "military retired pay",
+        "child and dependent care credit", "dependent care credit",
     ]
 
     # Keywords that indicate NOT relevant
@@ -419,6 +592,9 @@ def is_relevant_bill(bill):
         "cannabis", "marijuana", "vapor product", "tobacco", "alcoholic beverages",
     ]
 
+    if any(kw in title for kw in always_relevant):
+        return True
+
     if any(kw in title for kw in exclude_keywords):
         return False
 
@@ -474,8 +650,30 @@ def get_processed_bills(supabase):
     return processed
 
 
+# Columns added by scripts/sql/009_add_bill_intake_metadata.sql. Until that
+# migration is applied, saves drop them (once per run, with a warning)
+# rather than failing every bill.
+INTAKE_COLUMNS = (
+    "sponsors",
+    "introduced_date",
+    "bill_text_url",
+    "session_start_date",
+    "session_end_date",
+    "session_classification",
+)
+_INTAKE_COLUMNS_MISSING = False
+
+
+def _is_missing_column_error(err):
+    text = str(err)
+    return "PGRST204" in text or (
+        "column" in text and any(c in text for c in INTAKE_COLUMNS)
+    )
+
+
 def save_processed_bill(supabase, bill_data, matched_query):
     """Save a normalized bill to Supabase processed_bills table."""
+    global _INTAKE_COLUMNS_MISSING
     try:
         data = {
             "bill_id": bill_data["bill_id"],
@@ -492,7 +690,22 @@ def save_processed_bill(supabase, bill_data, matched_query):
             "legiscan_url": bill_data.get("legiscan_url", ""),
             "matched_query": matched_query,
         }
-        supabase.table("processed_bills").upsert(data).execute()
+        if not _INTAKE_COLUMNS_MISSING:
+            data.update({c: bill_data.get(c) for c in INTAKE_COLUMNS})
+        try:
+            supabase.table("processed_bills").upsert(data).execute()
+        except Exception as e:
+            if _INTAKE_COLUMNS_MISSING or not _is_missing_column_error(e):
+                raise
+            _INTAKE_COLUMNS_MISSING = True
+            print(
+                "  Warning: processed_bills has no intake columns yet "
+                "(apply scripts/sql/009_add_bill_intake_metadata.sql); "
+                "saving without sponsors, dates and text links"
+            )
+            for c in INTAKE_COLUMNS:
+                data.pop(c, None)
+            supabase.table("processed_bills").upsert(data).execute()
         return True
     except Exception as e:
         print(f"  Warning: Could not save to Supabase: {e}")
@@ -501,7 +714,7 @@ def save_processed_bill(supabase, bill_data, matched_query):
 
 # ============== Scan Modes ==============
 
-def run_search_scan(supabase, states, queries, dry_run):
+def run_search_scan(supabase, states, queries, dry_run, since=None, sessions=None):
     """
     Search-based scan: keyword queries across states (ad-hoc mode).
 
@@ -515,17 +728,23 @@ def run_search_scan(supabase, states, queries, dry_run):
     skipped_irrelevant = 0
     candidate_bills = {}  # bill_id -> (normalized_bill, matched_query)
 
+    skipped_queries = []
     for qi, query in enumerate(queries):
+        if BUDGET.exhausted():
+            skipped_queries.append(query)
+            continue
         print(f"Searching: '{query}'")
 
         if states:
             for si, state_abbr in enumerate(states):
                 jurisdiction = ABBR_TO_STATE.get(state_abbr, state_abbr)
-                results = search_bills_openstates(query, jurisdiction=jurisdiction)
+                results = search_bills_openstates(
+                    query, jurisdiction=jurisdiction, since=since
+                )
                 print(f"  {state_abbr}: {len(results)} results")
 
                 for os_bill in results:
-                    normalized = normalize_bill(os_bill)
+                    normalized = normalize_bill(os_bill, sessions)
 
                     if processed.contains(normalized):
                         skipped_processed += 1
@@ -541,11 +760,11 @@ def run_search_scan(supabase, states, queries, dry_run):
                 if si < len(states) - 1:
                     time.sleep(6)
         else:
-            results = search_bills_openstates(query)
+            results = search_bills_openstates(query, since=since)
             print(f"  All states: {len(results)} results")
 
             for os_bill in results:
-                normalized = normalize_bill(os_bill)
+                normalized = normalize_bill(os_bill, sessions)
 
                 if processed.contains(normalized):
                     skipped_processed += 1
@@ -565,6 +784,7 @@ def run_search_scan(supabase, states, queries, dry_run):
     stats = {
         "skipped_processed": skipped_processed,
         "skipped_irrelevant": skipped_irrelevant,
+        "skipped_queries": skipped_queries,
     }
     return new_bills, stats
 
@@ -576,6 +796,18 @@ def main():
     parser.add_argument("--states", help="Comma-separated state codes (e.g., NY,GA,CT)")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be saved without writing")
     parser.add_argument("--query", help="Run a single ad-hoc search query")
+    parser.add_argument(
+        "--since",
+        help="Only bills OpenStates created on or after this date (YYYY-MM-DD); "
+        f"default: the last {DEFAULT_SINCE_DAYS} days",
+    )
+    parser.add_argument(
+        "--max-requests",
+        type=int,
+        default=DEFAULT_MAX_REQUESTS,
+        help="Stop before this many OpenStates requests (free tier: 250 a day, "
+        f"shared with the status refresh); default {DEFAULT_MAX_REQUESTS}",
+    )
     args = parser.parse_args()
 
     if not OPENSTATES_API_KEY:
@@ -590,6 +822,10 @@ def main():
 
     states = args.states.split(",") if args.states else None
     queries = [args.query] if args.query else SEARCH_QUERIES
+    since = args.since or (
+        datetime.now(timezone.utc).date() - timedelta(days=DEFAULT_SINCE_DAYS)
+    ).isoformat()
+    BUDGET.cap = args.max_requests
 
     print("OpenStates Bill Monitor")
     print("=======================")
@@ -598,10 +834,16 @@ def main():
     else:
         print(f"Queries: {len(queries)} standard keywords")
     print(f"States: {states or 'All'}")
+    print(f"Created since: {since}")
+    print(f"Request budget: {BUDGET.cap}")
     print(f"Dry run: {args.dry_run}")
     print()
 
-    new_bills, stats = run_search_scan(supabase, states, queries, args.dry_run)
+    sessions = fetch_sessions()
+    print(f"Legislative sessions read for {len(sessions)} states")
+    new_bills, stats = run_search_scan(
+        supabase, states, queries, args.dry_run, since=since, sessions=sessions
+    )
 
     # Summary
     print()
@@ -609,6 +851,9 @@ def main():
     print(f"  Skipped (already in Supabase): {stats['skipped_processed']}")
     print(f"  Skipped (not relevant): {stats['skipped_irrelevant']}")
     print(f"  New relevant bills: {len(new_bills)}")
+    print(f"  OpenStates requests: {BUDGET.used} of {BUDGET.cap}")
+    if stats["skipped_queries"]:
+        print(f"  Queries skipped for budget: {', '.join(stats['skipped_queries'])}")
     print()
 
     if not new_bills:
@@ -622,8 +867,13 @@ def main():
         bill_num = bill_data["bill_number"]
         title = bill_data["title"][:60]
         url = bill_data["official_url"]
+        sponsors = ", ".join(sp["name"] for sp in bill_data["sponsors"][:3])
         print(f"  [{state} {bill_num}] {title}...")
         print(f"    {url}")
+        print(
+            f"    introduced {bill_data['introduced_date'] or '—'} · "
+            f"sponsors: {sponsors or '—'} · text: {bill_data['bill_text_url'] or '—'}"
+        )
 
     if args.dry_run:
         print()
