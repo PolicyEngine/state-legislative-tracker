@@ -37,6 +37,27 @@ TRIAGE_MODEL = os.environ.get("TRIAGE_MODEL", "claude-sonnet-5-5")
 # score records that the model read an excerpt (text_truncated).
 MAX_TEXT_CHARS = 40_000
 
+# The bands triage sorts bills into, set from the 2026 backtest
+# (scripts/triage_backtest.py, 2 December 2026): 80+ flagged about 7% of
+# scored bills, one in five of them analyzed in 2026; 60-79 with priority 50+
+# brings recall of the analyzed bills to about 72%.
+AUTO_ENCODE_MIN_MODELABILITY = 80   # /encode-bill runs headless (p452)
+REVIEW_MIN_MODELABILITY = 60        # a person decides
+REVIEW_MIN_PRIORITY = 50
+NOT_MODELABLE_BELOW = 20
+
+
+def triage_band(modelability: int, priority: int | None) -> str:
+    """auto_encode, review, hold or not_modelable."""
+    if modelability < NOT_MODELABLE_BELOW:
+        return "not_modelable"
+    if modelability >= AUTO_ENCODE_MIN_MODELABILITY:
+        return "auto_encode"
+    if modelability >= REVIEW_MIN_MODELABILITY and (priority or 0) >= REVIEW_MIN_PRIORITY:
+        return "review"
+    return "hold"
+
+
 REFORM_TYPES = ["parametric", "structural", "not_modelable", "unknown"]
 BREADTH = ["broad", "targeted", "niche"]
 FISCAL = ["large", "medium", "small", "unknown"]
@@ -582,7 +603,7 @@ def save_triage(supabase, bill_id, result: dict, now: str) -> None:
         "reform_type": result["reform_type"],
         "scoring_reasoning": result["scoring_reasoning"],
     }
-    if result["confidence_score"] < 20:
+    if result["confidence_score"] < NOT_MODELABLE_BELOW:
         update["skipped_reason"] = "not_modelable"
     if not _V2_COLUMNS_MISSING:
         update.update({c: result.get(c) for c in V2_COLUMNS if c != "triaged_at"})

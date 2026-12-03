@@ -333,3 +333,20 @@ def test_claude_code_client_errors(monkeypatch):
     with pytest.raises(RuntimeError, match="failed: boom"):
         tc.ClaudeCodeClient(runner=reply_with({}, stdout="not json")).triage("i", "p")
 
+
+@pytest.mark.parametrize(
+    "modelability, priority, band",
+    [
+        (95, None, "auto_encode"),
+        (80, 10, "auto_encode"),
+        (79, 50, "review"),
+        (60, 50, "review"),
+        (60, 49, "hold"),
+        (59, 90, "hold"),
+        (20, 0, "hold"),
+        (19, 90, "not_modelable"),
+    ],
+)
+def test_triage_band(modelability, priority, band):
+    assert tc.triage_band(modelability, priority) == band
+

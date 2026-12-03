@@ -151,7 +151,10 @@ def test_issue_body_orders_by_priority_within_a_band():
     ]
     db = FakeDB({"processed_bills": rows, "research": []})
     body, high, med, low = auto_triage.build_issue_body(db, "GA")
-    assert (high, med, low) == (2, 1, 0)
+    # 55 with no priority is below the review band: hold.
+    assert (high, med, low) == (2, 0, 1)
+    assert "### Encode automatically (score 80+" in body
+    assert "### Needs a person (score 60-79, priority 50+)" in body
     assert "| Bill | Score | Priority | Type |" in body
     assert body.index("| HB 2 | 82 | 90 |") < body.index("| HB 1 | 85 | 30 |")
     assert "| HB 3 | 55 | — |" in body
@@ -181,4 +184,13 @@ def test_bill_reads_page_past_1000_rows(monkeypatch):
     many = [{"bill_id": i, "state": "GA", "bill_number": f"HB {i}", "title": "t"} for i in range(5)]
     db = FakeDB({"processed_bills": many, "research": []})
     assert [b["bill_id"] for b in auto_triage.fetch_unscored_bills(db)] == [0, 1, 2, 3, 4]
+
+
+def test_issue_body_review_band():
+    rows = [
+        {"bill_id": 1, "state": "GA", "bill_number": "HB 1", "title": "a", "confidence_score": 70, "priority_score": 55, "reform_type": "structural", "legiscan_url": "u"},
+        {"bill_id": 2, "state": "GA", "bill_number": "HB 2", "title": "b", "confidence_score": 75, "priority_score": 40, "reform_type": "structural", "legiscan_url": "u"},
+    ]
+    body, high, med, low = auto_triage.build_issue_body(FakeDB({"processed_bills": rows, "research": []}), "GA")
+    assert (high, med, low) == (0, 1, 1)
 

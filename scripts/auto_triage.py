@@ -38,7 +38,11 @@ from supabase import create_client
 
 from bill_identity import is_encoded
 from triage_core import (
+    AUTO_ENCODE_MIN_MODELABILITY,
+    REVIEW_MIN_MODELABILITY,
+    REVIEW_MIN_PRIORITY,
     ClaudeCodeClient,
+    triage_band,
     fetch_bill_text,
     parameter_index,
     save_triage,
@@ -210,9 +214,15 @@ def build_issue_body(supabase, state):
         title_short = b["title"][:60]
         checklist_lines.append(f"- [{check}] {b['bill_number']} — {title_short} (`/encode-bill {state} {b['bill_number']}`)")
 
-    high = [b for b in bills if b["confidence_score"] >= 80]
-    med = [b for b in bills if 50 <= b["confidence_score"] < 80]
-    low = [b for b in bills if 20 <= b["confidence_score"] < 50]
+    def band(b):
+        return triage_band(b["confidence_score"], b.get("priority_score"))
+
+    def by_priority(rows):
+        return sorted(rows, key=lambda b: (-(b.get("priority_score") or 0), -b["confidence_score"]))
+
+    high = by_priority([b for b in bills if band(b) == "auto_encode"])
+    med = by_priority([b for b in bills if band(b) == "review"])
+    low = by_priority([b for b in bills if band(b) == "hold"])
 
     def row(b):
         title_short = b["title"][:80]
@@ -229,19 +239,19 @@ Last updated: {today}
 ### Encoding progress
 {chr(10).join(checklist_lines) if checklist_lines else '_No scored bills yet._'}
 
-### Ready to Encode (score 80-100)
+### Encode automatically (score {AUTO_ENCODE_MIN_MODELABILITY}+, highest priority first)
 
 | Bill | Score | Priority | Type | Title | Last Action | Link |
 |------|-------|----------|------|-------|-------------|------|
 {chr(10).join(row(b) for b in high) if high else '_None_'}
 
-### May Need Work (score 50-79)
+### Needs a person (score {REVIEW_MIN_MODELABILITY}-{AUTO_ENCODE_MIN_MODELABILITY - 1}, priority {REVIEW_MIN_PRIORITY}+)
 
 | Bill | Score | Priority | Type | Title | Last Action | Link |
 |------|-------|----------|------|-------|-------------|------|
 {chr(10).join(row(b) for b in med) if med else '_None_'}
 
-### Needs Review (score 20-49)
+### Hold (everything else from 20 up)
 
 | Bill | Score | Priority | Type | Title | Last Action | Link |
 |------|-------|----------|------|-------|-------------|------|

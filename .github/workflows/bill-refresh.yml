@@ -118,6 +118,13 @@ jobs:
         if: steps.phase.outputs.phase == 'day_3'
         run: python scripts/auto_triage.py
 
+      # Bills whose text changed since they were scored (a new version or a
+      # committee substitute) get rescored. It reads legislature sites, not
+      # OpenStates, and at most 30 bills a run.
+      - name: Re-triage bills whose text changed
+        if: steps.phase.outputs.phase == 'day_3'
+        run: python scripts/auto_triage.py --retriage-changed --limit 30
+
       # Days 1-2: refresh federal bill statuses only (discovery + triage run
       # on day 3). congress.gov allows 5,000 req/hr, so no rationing needed.
       - name: Refresh federal bill statuses

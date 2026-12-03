@@ -38,6 +38,15 @@ Modelability rubric, unchanged from v1:
 - **20-49 structural**: a new program or complex eligibility rules.
 - **0-19 not modelable**: administrative, procedural, or outside household taxes and benefits. Saved with `skipped_reason = 'not_modelable'`.
 
+Each bill then falls in a band (`triage_band` in `scripts/triage_core.py`, set from the 2026 backtest):
+
+| Band | Rule | What happens |
+|---|---|---|
+| Encode automatically | modelability 80+ | `/encode-bill` runs headless and opens a draft review PR, highest priority first, under a daily cap |
+| Needs a person | modelability 60-79 and priority 50+ | listed for a person to encode or set aside |
+| Hold | everything else from 20 up | listed, no action |
+| Not modelable | below 20 | `skipped_reason = 'not_modelable'` |
+
 ### Step 3: Present proposals for human review
 
 Read the proposals file and show every bill in a table grouped by state, highest modelability first and highest priority first within a band:
