@@ -5,7 +5,29 @@ Analyze a legislative bill, compute PolicyEngine impacts, and write results to S
 This is the database-integrated version of `/score-bill`. Results are stored in Supabase and synced to the app.
 
 ## Arguments
-- `$ARGUMENTS` - State and bill number (e.g., "UT SB60", "SC H3492")
+- `$ARGUMENTS` - State and bill number (e.g., "UT SB60", "SC H3492"), optionally followed by `--ci`
+
+## CI mode (`--ci`)
+
+The auto-encode workflow (`.github/workflows/auto-encode.yml`, p452) runs this command headless for bills triage put in the encode-automatically band. With `--ci`, no one can answer a question, so:
+
+- **Never use `AskUserQuestion`.** Each checkpoint's content goes into the PR body instead, under "Checkpoint 1" and "Checkpoint 2", for the reviewer. Merging the PR stays the only approval.
+- **Phase 0:** if the bill already has a research row, stop. Write the outcome file with `"outcome": "error"` and `"reason": "already in research"`. Never re-encode.
+- **Not modelable as-is:** if Phase 1–3 find the bill needs new variables or code (structural), or is outside PolicyEngine's scope, stop before Phase 4 and write nothing to Supabase. Write the outcome file with `"outcome": "structural"` or `"not_modelable"` and a one-sentence `"reason"`. The workflow records it, so the bill isn't picked again.
+- **Phase 5:** run the script exactly as in a manual run. The household chart (Phase 5b) is optional in CI: if it fails, say so in the PR body and go on.
+- **Checkpoint 2:** compute the difference from the best external estimate. Then:
+    - more than 50% off, or no external estimate found: open the PR as a **draft** with labels `bill-review`, `auto-encoded` and `needs-attention`, and say why at the top of the body;
+    - otherwise: open it ready for review with labels `bill-review` and `auto-encoded`.
+- **PR body:** start with a line saying the workflow opened it, the triage scores from `processed_bills` (`confidence_score`, `priority_score`, `candidate_parameters`), and the run link from `$RUN_URL` if set.
+- **Outcome file.** Always end by writing `/tmp/encode-bill-outcome.json`, even after an error:
+
+```json
+{"outcome": "pr_opened", "research_id": "ga-hb12-2027", "pr_url": "https://github.com/...", "difference_pct": 12.4, "reason": ""}
+```
+
+`outcome` is one of `pr_opened`, `structural`, `not_modelable`, `error`. The workflow treats a missing file as a failure.
+
+In CI the Supabase, Modal and GitHub credentials are already in the environment. Locally, load them from `.env.local` (or `.env`) as the steps below do.
 
 ## Research ID
 
@@ -22,7 +44,7 @@ When the bill came from `processed_bills`, also set `research.legiscan_bill_id` 
 **BEFORE doing any research**, check if this bill already exists in the database:
 
 ```bash
-source .env && python3 << EOF
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python3 << EOF
 from supabase import create_client
 import os
 supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
@@ -264,7 +286,7 @@ Use `AskUserQuestion` to confirm:
 This ensures the reform is tracked and can be re-computed if needed.
 
 ```bash
-export $(grep -v '^#' .env | xargs) && python3 << 'EOF'
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python3 << 'EOF'
 from supabase import create_client
 import os
 
@@ -310,7 +332,7 @@ EOF
 ### Single-year bills
 
 ```bash
-export $(grep -v '^#' .env | xargs) && python scripts/compute_impacts.py --reform-id {state}-{bill}
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/compute_impacts.py --reform-id {state}-{bill}
 ```
 
 ### Multi-year bills
@@ -352,7 +374,7 @@ Look for these signals from the bill-researcher output:
 After compute_impacts.py completes, generate a household-level chart to validate the reform's shape:
 
 ```bash
-export $(grep -v '^#' .env | xargs) && python scripts/generate_household_chart.py --reform-id {state}-{bill}
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/generate_household_chart.py --reform-id {state}-{bill}
 ```
 
 This auto-selects a household archetype (e.g., single parent + 2 kids for CTC/EITC, single filer for rate cuts), sweeps employment income from $0 to a sensible max, and saves:
@@ -412,7 +434,7 @@ Use the same description from Phase 4. Everything else (provisions, analysis yea
 ### Step 1: Fetch computed data from Supabase
 
 ```bash
-source .env && python3 << 'EOF'
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python3 << 'EOF'
 import json, os
 from supabase import create_client
 
@@ -537,7 +559,7 @@ Below the template sections, add any context from the research phases that is NO
 - Label MUST be `bill-review`
 
 ```bash
-cd /Users/pavelmakarchuk/state-research-tracker
+cd "$(git rev-parse --show-toplevel)"
 git checkout -b bill/{reform-id}
 git add src/data/analysisDescriptions.js
 git commit -m "Bill review: {title}"
@@ -546,6 +568,8 @@ gh pr create --title "Bill review: {title} ({STATE})" --label "bill-review" --bo
 {PR_BODY}
 EOF
 )"
+# CI mode: add --label auto-encoded, plus --draft --label needs-attention when
+# the result is more than 50% off the external estimate or none was found.
 git checkout main
 ```
 
@@ -556,7 +580,7 @@ The commit includes the updated `analysisDescriptions.js` with the new bill entr
 After creating the PR, upload the earnings sweep chart as an embedded comment:
 
 ```bash
-export $(grep -v '^#' .env | xargs) && python scripts/generate_household_chart.py --reform-id {state}-{bill} --upload-to-pr {PR_NUMBER}
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/generate_household_chart.py --reform-id {state}-{bill} --upload-to-pr {PR_NUMBER}
 ```
 
 This uploads the PNG to a `charts` branch on GitHub and posts a comment with the chart embedded inline, so reviewers can verify the reform's shape at a glance.
@@ -616,7 +640,7 @@ VIEW IN SUPABASE:
 
 ## Prerequisites
 
-- `.env` file with SUPABASE_URL and SUPABASE_KEY
+- SUPABASE_URL and SUPABASE_KEY in `.env.local` (or `.env`), or already in the environment (CI)
 - PolicyEngine-US installed (for district microsimulation)
 - HuggingFace Hub access (for state datasets)
 - GitHub `bill-review` label exists on the repo (create with `gh label create bill-review` if missing)

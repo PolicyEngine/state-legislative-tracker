@@ -1,0 +1,158 @@
+"""Tests for the auto-encode selector (select_for_encoding.py). No network.
+
+    uv run --with pytest --with pyyaml pytest scripts/test_select_for_encoding.py
+"""
+
+import json
+import sys
+import types
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.modules.setdefault("supabase", types.SimpleNamespace(create_client=None))
+
+import select_for_encoding as sel  # noqa: E402
+
+NOW = datetime(2027, 1, 20, 14, 0, tzinfo=timezone.utc)
+
+
+def bill(bill_id, state="GA", number=None, session="2027_28", score=85, priority=50, **extra):
+    return {
+        "bill_id": bill_id,
+        "state": state,
+        "bill_number": number or f"HB {bill_id}",
+        "session_name": session,
+        "confidence_score": score,
+        "priority_score": priority,
+        **extra,
+    }
+
+
+def picks(rows, encoded_ids=(), encoded_rids=(), branches=(), cap=10):
+    return [b["bill_id"] for b in sel.pick(rows, set(encoded_ids), set(encoded_rids), set(branches), NOW, cap)]
+
+
+def test_picks_highest_priority_first_up_to_the_cap():
+    rows = [bill(1, priority=40), bill(2, priority=90), bill(3, priority=60, score=95), bill(4, priority=60)]
+    assert picks(rows, cap=3) == [2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    "row, reason",
+    [
+        (bill(1, state="US"), "federal"),
+        (bill(1, score=79, priority=90), "below the band"),
+        (bill(1, auto_encode_status="pr_opened"), "already pr_opened"),
+        (bill(1, auto_encode_status="structural"), "already structural"),
+        (bill(1, auto_encode_status="failed", auto_encode_attempts=2), "failed too often"),
+        (
+            bill(1, auto_encode_status="failed", auto_encode_attempts=1,
+                 auto_encode_attempted_at=(NOW - timedelta(days=2)).isoformat()),
+            "failed recently",
+        ),
+    ],
+)
+def test_reasons_a_bill_is_skipped(row, reason):
+    assert sel.why_skipped(row, set(), set(), set(), NOW) == reason
+
+
+def test_a_failed_bill_is_retried_once_after_a_week():
+    row = bill(1, auto_encode_status="failed", auto_encode_attempts=1,
+               auto_encode_attempted_at=(NOW - timedelta(days=8)).isoformat())
+    assert sel.why_skipped(row, set(), set(), set(), NOW) is None
+
+
+def test_encoded_or_open_pr_bills_are_skipped():
+    rows = [bill(1, number="HB 12"), bill(2, number="HB 13"), bill(3, number="HB 14")]
+    # bill 1 encoded by its bill_id, bill 2 has an open review PR on its
+    # session-aware research ID.
+    assert picks(rows, encoded_ids={1}, branches={"bill/ga-hb13-2027"}) == [3]
+    assert picks(rows, encoded_rids={"ga-hb14-2027"}, branches=set()) == [1, 2]
+
+
+def test_matrix_entry_uses_the_session_aware_research_id():
+    entry = sel.matrix_entry(bill(7, number="HB 12"))
+    assert entry == {
+        "bill_id": 7, "state": "GA", "bill_number": "HB 12",
+        "research_id": "ga-hb12-2027", "priority": 50, "modelability": 85,
+    }
+    assert sel.matrix_entry(bill(7, number="HB 12", session="2025_26"))["research_id"] == "ga-hb12"
+
+
+class Query:
+    def __init__(self, db, table):
+        self.db, self.table, self.window, self.cols = db, table, None, ""
+
+    def select(self, cols):
+        self.cols = cols
+        return self
+
+    def gte(self, *a):
+        return self
+
+    def is_(self, *a):
+        return self
+
+    def eq(self, *a):
+        return self
+
+    def order(self, *a):
+        return self
+
+    def range(self, start, end):
+        self.window = (start, end)
+        return self
+
+    def update(self, data):
+        self.db.updates.append(data)
+        return self
+
+    def execute(self):
+        if self.db.missing and "auto_encode_status" in self.cols:
+            raise Exception("{'code': 'PGRST204', 'message': 'column auto_encode_status does not exist'}")
+        rows = self.db.rows.get(self.table, [])
+        if self.window:
+            rows = rows[self.window[0]: self.window[1] + 1]
+        return types.SimpleNamespace(data=rows)
+
+
+class FakeDB:
+    def __init__(self, rows, missing=False):
+        self.rows, self.missing, self.updates = rows, missing, []
+
+    def table(self, name):
+        return Query(self, name)
+
+
+def test_read_rows_pages_and_requires_the_migrations(monkeypatch):
+    monkeypatch.setattr(sel, "PAGE", 2)
+    db = FakeDB({"processed_bills": [bill(i) for i in range(5)]})
+    assert [b["bill_id"] for b in sel.read_rows(db)] == [0, 1, 2, 3, 4]
+    with pytest.raises(sel.MissingColumns, match="012_add_auto_encode_fields.sql"):
+        sel.read_rows(FakeDB({"processed_bills": []}, missing=True))
+
+
+@pytest.mark.parametrize(
+    "outcome, status",
+    [
+        ({"outcome": "pr_opened", "pr_url": "https://github.com/x/pull/9"}, "pr_opened"),
+        ({"outcome": "structural", "reason": "new credit"}, "structural"),
+        ({"outcome": "error", "reason": "already in research"}, "failed"),
+        (None, "failed"),
+    ],
+)
+def test_record_outcome(tmp_path, outcome, status):
+    path = tmp_path / "outcome.json"
+    if outcome is not None:
+        path.write_text(json.dumps(outcome))
+    db = FakeDB({"processed_bills": [{"auto_encode_attempts": 1}]})
+    assert sel.record(db, 7, str(path), "https://run", NOW) == status
+    (update,) = db.updates
+    assert update["auto_encode_status"] == status
+    assert update["auto_encode_attempts"] == 2
+    assert update["auto_encode_run_url"] == "https://run"
+    if outcome and outcome.get("pr_url"):
+        assert update["auto_encode_pr_url"] == outcome["pr_url"]
