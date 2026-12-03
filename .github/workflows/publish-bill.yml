@@ -63,16 +63,9 @@ jobs:
               "review_pr_url": os.environ["PR_URL"],
           }
 
-          def publish(fields):
-              return supabase.table("research").update(fields).eq("id", reform_id).execute()
-
-          try:
-              result = publish(approval)
-          except Exception as e:
-              if "PGRST204" not in str(e) and "approved_at" not in str(e) and "review_pr_url" not in str(e):
-                  raise
-              print("research has no approval columns yet (apply scripts/sql/010); publishing the status only")
-              result = publish({"status": "published"})
+          # approved_at and review_pr_url come from scripts/sql/010, applied
+          # to production on 3 December 2026, so an error here is real.
+          result = supabase.table("research").update(approval).eq("id", reform_id).execute()
 
           if result.data:
               print(f"Published bill: {reform_id}")
