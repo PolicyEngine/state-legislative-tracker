@@ -26,6 +26,8 @@ from datetime import datetime
 from anthropic import Anthropic
 from supabase import create_client
 
+from bill_identity import is_encoded
+
 SCORING_PROMPT = """You are scoring U.S. legislative bills (state or federal) for PolicyEngine modelability.
 
 PolicyEngine is a microsimulation model of HOUSEHOLD tax/benefit policy, at both
@@ -111,20 +113,14 @@ def fetch_unscored_bills(supabase, limit=None):
     encoded_rids = {r["id"] for r in encoded.data}
 
     query = supabase.table("processed_bills") \
-        .select("bill_id, state, bill_number, title, description, status, last_action, last_action_date, legiscan_url, matched_query") \
+        .select("bill_id, state, bill_number, session_name, title, description, status, last_action, last_action_date, legiscan_url, matched_query") \
         .eq("confidence_score", 0) \
         .is_("skipped_reason", "null") \
         .order("state, bill_number")
 
     result = query.execute()
 
-    def is_encoded(b):
-        if b["bill_id"] in encoded_ids:
-            return True
-        rid = f"{b['state'].lower()}-{b['bill_number'].lower().replace(' ', '')}"
-        return rid in encoded_rids
-
-    bills = [b for b in result.data if not is_encoded(b)]
+    bills = [b for b in result.data if not is_encoded(b, encoded_ids, encoded_rids)]
     if limit:
         bills = bills[:limit]
     return bills
@@ -145,7 +141,7 @@ def save_score(supabase, bill_id, score, reform_type, reasoning):
 def build_issue_body(supabase, state):
     """Build the full triage issue body for a state."""
     result = supabase.table("processed_bills") \
-        .select("bill_id, state, bill_number, title, status, last_action, last_action_date, legiscan_url, confidence_score, reform_type, scoring_reasoning") \
+        .select("bill_id, state, bill_number, session_name, title, status, last_action, last_action_date, legiscan_url, confidence_score, reform_type, scoring_reasoning") \
         .eq("state", state) \
         .gt("confidence_score", 0) \
         .is_("skipped_reason", "null") \
@@ -165,9 +161,7 @@ def build_issue_body(supabase, state):
 
     checklist_lines = []
     for b in bills:
-        rid = f"{b['state'].lower()}-{b['bill_number'].lower().replace(' ', '')}"
-        is_enc = b["bill_id"] in encoded_ids or rid in encoded_rids
-        check = "x" if is_enc else " "
+        check = "x" if is_encoded(b, encoded_ids, encoded_rids) else " "
         title_short = b["title"][:60]
         checklist_lines.append(f"- [{check}] {b['bill_number']} — {title_short} (`/encode-bill {state} {b['bill_number']}`)")
 
