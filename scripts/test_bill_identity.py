@@ -72,6 +72,15 @@ def test_normalize_bill_number(raw, expected):
         ("69th Legislative Assembly", "ND", {2025, 2026}),
         ("119th Congress", "US", {2025, 2026}),
         ("120th Congress", "US", {2027, 2028}),
+        # Texas called sessions: "{legislature}{n}"
+        ("89", "TX", {2025, 2026}),
+        ("891", "TX", {2025, 2026}),
+        ("892", "TX", {2025, 2026}),
+        ("901", "TX", {2027, 2028}),
+        ("890", "TX", set()),
+        # An ordinal far from the state's anchor is not a legislature
+        ("891", "MI", set()),
+        ("3", "NJ", set()),
         ("119", "", set()),
         ("", "GA", set()),
     ],
@@ -103,6 +112,11 @@ def test_session_years(label, state, years):
         # Special sessions number bills separately
         ("AR", "2026", "2026S1", False),
         ("TX", "2025 First Special Session", "2025 Regular Session", False),
+        # A Texas called session matches only itself
+        ("TX", "891", "89", False),
+        ("TX", "891", "892", False),
+        ("TX", "891", "891", True),
+        ("TX", "901", "90", False),
         # Labels with no years compare as text; empty labels never match
         ("XX", "Session A", "session a", True),
         ("XX", "Session A", "Session B", False),
@@ -124,6 +138,8 @@ def test_same_session(state, a, b, same):
         ("KY", "HB 1", "2027RS", "ky-hb1-2027"),
         ("MI", "HB 4001", "104th Legislature", "mi-hb4001-2027"),
         ("NJ", "A 1185", "222", "nj-a1185"),
+        ("TX", "HB 1", "891", "tx-hb1"),
+        ("TX", "HB 1", "901", "tx-hb1-2027"),
         ("GA", "HB 1", None, "ga-hb1"),
     ],
 )

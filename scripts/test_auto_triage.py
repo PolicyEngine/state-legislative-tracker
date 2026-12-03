@@ -88,11 +88,16 @@ class Query:
 
     def update(self, data):
         self.db.updates.append(data)
+        self.updating = data
         return self
 
     def execute(self):
-        if self.db.missing and any(c in self.cols for c in ("sponsors", "priority_score")):
+        if any(c in self.cols for c in self.db.missing):
             raise Exception("{'code': 'PGRST204', 'message': 'column does not exist'}")
+        if getattr(self, "updating", None) is not None:
+            self.db.update_filters.append(dict(self.filters))
+            return types.SimpleNamespace(data=[])
+        self.db.selects.append(self.cols)
         rows = self.db.rows.get(self.table, [])
         if getattr(self, "window", None):
             start, end = self.window
@@ -100,18 +105,45 @@ class Query:
         return types.SimpleNamespace(data=rows)
 
 
+# The columns migrations 011 and 009 add, as the selects name them.
+COLUMNS_011 = ("bill_text_sha256", "priority_signals", "priority_score")
+COLUMNS_009 = ("sponsors", "bill_text_url")
+
+
 class FakeDB:
-    def __init__(self, rows, missing=False):
-        self.rows, self.missing, self.updates = rows, missing, []
+    """missing: column names whose select fails, as before a migration."""
+
+    def __init__(self, rows, missing=()):
+        self.rows, self.missing, self.updates = rows, tuple(missing), []
+        self.selects, self.update_filters = [], []
 
     def table(self, name):
         return Query(self, name)
 
 
-def test_select_falls_back_before_migrations():
-    db = FakeDB({"processed_bills": BILLS, "research": []}, missing=True)
+@pytest.fixture(autouse=True)
+def _fresh_warnings(monkeypatch):
+    monkeypatch.setattr(auto_triage, "_warned", set())
+
+
+def test_select_falls_back_before_migrations(capsys):
+    db = FakeDB({"processed_bills": BILLS, "research": []}, missing=COLUMNS_011 + COLUMNS_009)
     bills = auto_triage.fetch_unscored_bills(db, state="GA")
     assert [b["bill_id"] for b in bills] == [2, 3]
+    out = capsys.readouterr().out
+    assert "migration 009" in out and "titles and summaries only" in out
+    assert "migration 011" in out
+
+
+def test_select_keeps_the_009_columns_when_only_011_is_missing(capsys):
+    db = FakeDB({"processed_bills": BILLS, "research": []}, missing=COLUMNS_011)
+    auto_triage.fetch_unscored_bills(db)
+    auto_triage.fetch_unscored_bills(db)
+    bill_selects = [c for c in db.selects if "matched_query" in c]
+    assert bill_selects and all("sponsors, bill_text_url" in c for c in bill_selects)
+    out = capsys.readouterr().out
+    assert out.count("migration 011") == 1  # warned once, by name
+    assert "migration 009" not in out
 
 
 def test_propose_then_apply_round_trip(monkeypatch, tmp_path):
@@ -162,7 +194,7 @@ def test_issue_body_orders_by_priority_within_a_band():
 
 def test_issue_body_before_migration_011():
     rows = [{"bill_id": 1, "state": "GA", "bill_number": "HB 1", "title": "a", "confidence_score": 85, "reform_type": "parametric", "legiscan_url": "u"}]
-    body, *_ = auto_triage.build_issue_body(FakeDB({"processed_bills": rows, "research": []}, missing=True), "GA")
+    body, *_ = auto_triage.build_issue_body(FakeDB({"processed_bills": rows, "research": []}, missing=COLUMNS_011), "GA")
     assert "| HB 1 | 85 | — |" in body
 
 
@@ -184,6 +216,136 @@ def test_bill_reads_page_past_1000_rows(monkeypatch):
     many = [{"bill_id": i, "state": "GA", "bill_number": f"HB {i}", "title": "t"} for i in range(5)]
     db = FakeDB({"processed_bills": many, "research": []})
     assert [b["bill_id"] for b in auto_triage.fetch_unscored_bills(db)] == [0, 1, 2, 3, 4]
+
+
+def stored_signals(**overrides):
+    return {
+        "stage_points": 6, "sponsors": 1, "bipartisan": False, "companion": None,
+        "breadth": "targeted", "fiscal_size": "medium", "text_url": None, **overrides,
+    }
+
+
+def test_issue_body_uses_the_current_stage():
+    # Scored at introduction (targeted 25 + medium 15 + 6 = 46: hold); it
+    # has since passed a chamber (16): 56, in the review band.
+    rows = [
+        {"bill_id": 1, "state": "GA", "bill_number": "HB 1", "title": "a", "confidence_score": 70,
+         "priority_score": 46, "priority_signals": stored_signals(), "status": "Passed One Chamber",
+         "reform_type": "structural", "legiscan_url": "u"},
+    ]
+    body, high, med, low = auto_triage.build_issue_body(FakeDB({"processed_bills": rows, "research": []}), "GA")
+    assert (high, med, low) == (0, 1, 0)
+    assert "| HB 1 | 70 | 56 |" in body
+
+
+def test_issue_body_gives_the_earlier_bill_its_companion_points():
+    # HB 10 was scored alone in an earlier run (no companion); SB 5 arrived
+    # in a later run. Both now carry the companion points.
+    title = "Income tax; reduce the flat rate to four percent"
+    rows = [
+        {"bill_id": 1, "state": "GA", "bill_number": "HB 10", "session_name": "2027_28", "title": title,
+         "confidence_score": 70, "priority_score": 46, "priority_signals": stored_signals(),
+         "status": "Introduced", "reform_type": "structural", "legiscan_url": "u"},
+        {"bill_id": 2, "state": "GA", "bill_number": "SB 5", "session_name": "2027_28", "title": title,
+         "confidence_score": 70, "priority_score": 51, "priority_signals": stored_signals(companion="HB 10"),
+         "status": "Introduced", "reform_type": "structural", "legiscan_url": "u"},
+    ]
+    body, high, med, low = auto_triage.build_issue_body(FakeDB({"processed_bills": rows, "research": []}), "GA")
+    assert "| HB 10 | 70 | 51 |" in body and "| SB 5 | 70 | 51 |" in body
+    assert (high, med, low) == (0, 2, 0)
+
+
+def test_score_bills_finds_a_companion_from_an_earlier_run(monkeypatch):
+    title = "Income tax; reduce the flat rate to four percent"
+    earlier = {"bill_id": 1, "state": "GA", "bill_number": "HB 10", "session_name": "2027_28", "title": title}
+    later = {"bill_id": 2, "state": "GA", "bill_number": "SB 5", "session_name": "2027_28", "title": title,
+             "status": "Introduced", "sponsors": [], "bill_text_url": None}
+    reply = {"modelability": 70, "reform_type": "structural", "candidate_parameters": [],
+             "breadth": "targeted", "fiscal_size": "medium", "reasoning": "r"}
+    monkeypatch.setattr(auto_triage, "parameter_index", lambda state: [])
+    monkeypatch.setattr(triage_core, "call_model", lambda client, index, prompt: (reply, "m"))
+    quiet = {"read_text": False, "log": lambda *a, **k: None}
+    (_, alone), = auto_triage.score_bills(None, [later], **quiet)[0]
+    assert alone["priority_signals"]["companion"] is None
+    (_, pooled), = auto_triage.score_bills(None, [later], pool={"GA": [earlier, dict(later)]}, **quiet)[0]
+    assert pooled["priority_signals"]["companion"] == "HB 10"
+    assert pooled["priority_score"] == alone["priority_score"] + 5
+
+
+def test_main_passes_every_processed_bill_in_the_state(monkeypatch, tmp_path):
+    db = FakeDB({"processed_bills": BILLS, "research": []})
+    seen = {}
+
+    def triage(client, bill, index, text, others):
+        seen[bill["bill_id"]] = sorted(o["bill_id"] for o in others)
+        return fake_result(bill)
+
+    monkeypatch.setattr(auto_triage, "create_client", lambda url, key: db)
+    monkeypatch.setattr(auto_triage, "Anthropic", lambda api_key: None)
+    monkeypatch.setattr(auto_triage, "parameter_index", lambda state: [])
+    monkeypatch.setattr(auto_triage, "triage_bill", triage)
+    for var in ("SUPABASE_URL", "SUPABASE_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(var, "x")
+    monkeypatch.setattr(sys, "argv", ["auto_triage.py", "--limit", "1", "--no-text", "--propose", str(tmp_path / "p.json")])
+    assert auto_triage.main() == 0
+    # One bill scored, but the companion pool is the state's processed bills.
+    (pool,) = seen.values()
+    assert len(pool) > 1
+    assert any("bill_id, state, bill_number, session_name, title" == c for c in db.selects)
+
+
+def retriage_rows():
+    def row(i, url, scored_on, sha="old", priority=50):
+        return {"bill_id": i, "state": "GA", "bill_number": f"HB {i}", "title": "t",
+                "confidence_score": 70, "priority_score": priority, "bill_text_url": url,
+                "bill_text_sha256": sha,
+                "priority_signals": None if scored_on is False else stored_signals(text_url=scored_on)}
+    return [
+        row(1, "https://ga.gov/hb1/v2.pdf", "https://ga.gov/hb1/v1.pdf", priority=40),  # new version
+        row(2, "https://ga.gov/hb2/v1.pdf", "https://ga.gov/hb2/v1.pdf"),               # same link
+        row(3, "https://ga.gov/hb3/v1.pdf", None, priority=90),                          # had no link
+        row(4, "https://ga.gov/hb4/v1.pdf", False),                                      # v1 score
+        row(5, "https://ga.gov/hb5/v2.pdf", "https://ga.gov/hb5/v1.pdf", sha="same"),    # same text
+        row(6, None, "https://ga.gov/hb6/v1.pdf"),                                       # no link now
+    ]
+
+
+def test_retriage_compares_links_before_fetching(monkeypatch):
+    fetched = []
+
+    def fetch(url, session=None):
+        fetched.append(url)
+        return {"text": url, "sha256": "same" if "hb5" in url else "new", "source": "bill_text"}
+
+    monkeypatch.setattr(auto_triage, "fetch_bill_text", fetch)
+    db = FakeDB({"processed_bills": retriage_rows(), "research": []})
+    changed, moved = auto_triage.fetch_changed_bills(db)
+    # Only changed links are read, highest priority first.
+    assert fetched == ["https://ga.gov/hb3/v1.pdf", "https://ga.gov/hb5/v2.pdf", "https://ga.gov/hb1/v2.pdf"]
+    assert [b["bill_id"] for b, _ in changed] == [3, 1]
+    assert [b["bill_id"] for b in moved] == [5]
+    # The fetch cap holds however many links changed.
+    fetched.clear()
+    changed, moved = auto_triage.fetch_changed_bills(db, max_fetches=1)
+    assert fetched == ["https://ga.gov/hb3/v1.pdf"]
+
+
+def test_retriage_records_a_new_link_to_the_same_text(monkeypatch):
+    db = FakeDB({"processed_bills": retriage_rows(), "research": []})
+    monkeypatch.setattr(auto_triage, "create_client", lambda url, key: db)
+    monkeypatch.setattr(auto_triage, "Anthropic", lambda api_key: None)
+    monkeypatch.setattr(auto_triage, "fetch_changed_bills", lambda supabase, max_fetches, state: ([], [retriage_rows()[4]]))
+    for var in ("SUPABASE_URL", "SUPABASE_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(var, "x")
+    monkeypatch.setattr(sys, "argv", ["auto_triage.py", "--retriage-changed", "--dry-run"])
+    assert auto_triage.main() == 0
+    assert db.updates == []
+    monkeypatch.setattr(sys, "argv", ["auto_triage.py", "--retriage-changed"])
+    assert auto_triage.main() == 0
+    (update,) = db.updates
+    assert update["priority_signals"]["text_url"] == "https://ga.gov/hb5/v2.pdf"
+    assert update["priority_signals"]["breadth"] == "targeted"
+    assert db.update_filters == [{"bill_id": 5}]
 
 
 def test_issue_body_review_band():

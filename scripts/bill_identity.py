@@ -11,12 +11,16 @@ and OpenStates:
 
     "2025-2026 Regular Session", "2026rs", "2026S1", "20252026", "2025_26"
     "103rd Legislature", "104th", "222", "57th-2nd-regular", "119th Congress"
+    "891" (Texas: the 89th Legislature's first called session)
 
 Year labels are read directly, and widened to the whole legislative term in
 states where bills carry over between single-year labels (TERM_FROM_ONE_YEAR).
 Ordinal labels are converted to years with ORDINAL_SESSIONS, which anchors
 each state's numbered legislature to the years it sat. A label that yields no
 years is compared as normalized text.
+
+src/lib/researchId.js mirrors the session-year rules for the tracker UI, and
+its tests fail if the tables below change without it.
 """
 
 import re
@@ -50,6 +54,16 @@ ORDINAL_SESSIONS = {
     "US": (119, 2025, 2),
 }
 
+# An ordinal is read as a legislature only within this many legislatures of
+# its state's anchor (20 years for two-year legislatures). Anything further is
+# another kind of number, such as a Texas called-session label.
+MAX_ORDINAL_DISTANCE = 10
+
+# States whose called (special) sessions OpenStates labels "{legislature}{n}":
+# Texas "891" and "892" are the 89th Legislature's first and second called
+# sessions. Each numbers its bills from 1, so it is a session of its own.
+CALLED_SESSION_STATES = {"TX"}
+
 # States whose labels name a single year although bills carry over for the
 # whole two-year legislative term, mapped to the parity of the term's first
 # year (0 = even). Virginia's term runs 2026-2027: OpenStates files a 2026 bill
@@ -60,6 +74,7 @@ _YEAR = r"(?:19|20)\d{2}"
 _YEAR_PAIR_RE = re.compile(rf"({_YEAR})\s*[-_–/]?\s*({_YEAR}|\d{{2}})(?!\d)")
 _YEAR_RE = re.compile(rf"(?<!\d)({_YEAR})(?!\d)")
 _ORDINAL_RE = re.compile(r"^\s*(\d{1,3})(?:st|nd|rd|th)?(?![0-9])", re.IGNORECASE)
+_CALLED_SESSION_RE = re.compile(r"^\s*(\d{2,3})(\d)\s*$")
 # "57th-2nd-regular": the second regular session of the 57th legislature.
 _REGULAR_INDEX_RE = re.compile(r"-(\d)(?:st|nd|rd|th)-regular", re.IGNORECASE)
 # Special sessions number their bills separately from the regular session.
@@ -104,17 +119,52 @@ def session_years(session_name, state=None):
     if years:
         return frozenset(years)
 
-    match = _ORDINAL_RE.match(label)
     anchor = ORDINAL_SESSIONS.get((state or "").upper())
-    if match and anchor:
+    if not anchor:
+        return frozenset()
+    anchor_ordinal, anchor_year, span = anchor
+    called = _called_session(label, state)
+    if called:
+        # A called session sits within its legislature's years.
+        ordinal = called[0]
+    else:
+        match = _ORDINAL_RE.match(label)
+        if not match or not _near_anchor(int(match.group(1)), state):
+            return frozenset()
         ordinal = int(match.group(1))
-        anchor_ordinal, anchor_year, span = anchor
-        first_year = anchor_year + (ordinal - anchor_ordinal) * span
-        regular = _REGULAR_INDEX_RE.search(label)
-        if regular and 1 <= int(regular.group(1)) <= span:
-            return frozenset({first_year + int(regular.group(1)) - 1})
-        return frozenset(range(first_year, first_year + span))
-    return frozenset()
+    first_year = anchor_year + (ordinal - anchor_ordinal) * span
+    regular = None if called else _REGULAR_INDEX_RE.search(label)
+    if regular and 1 <= int(regular.group(1)) <= span:
+        return frozenset({first_year + int(regular.group(1)) - 1})
+    return frozenset(range(first_year, first_year + span))
+
+
+def _near_anchor(ordinal, state):
+    anchor = ORDINAL_SESSIONS.get((state or "").upper())
+    return bool(anchor) and abs(ordinal - anchor[0]) <= MAX_ORDINAL_DISTANCE
+
+
+def _called_session(session_name, state):
+    """(legislature, n) for a called-session label such as Texas "891", the
+    89th Legislature's first called session, or None for any other label.
+
+    "891" is read this way only because 891 is not a plausible legislature
+    and 89 is; a label that is itself a plausible ordinal stays an ordinal.
+    """
+    if (state or "").upper() not in CALLED_SESSION_STATES:
+        return None
+    match = _CALLED_SESSION_RE.match(session_name or "")
+    if not match:
+        return None
+    legislature, number = int(match.group(1)), int(match.group(2))
+    whole = int(match.group(1) + match.group(2))
+    if (
+        number == 0
+        or _near_anchor(whole, state)
+        or not _near_anchor(legislature, state)
+    ):
+        return None
+    return legislature, number
 
 
 def _session_text(session_name):
@@ -126,10 +176,15 @@ def same_session(state, session_a, session_b):
 
     Labels with years match when their years overlap. When either label has
     no years, the labels must match as normalized text. A special session
-    never matches a regular one. Unknown or empty labels never match, so an
+    never matches a regular one, and a Texas called session ("891") matches
+    only the same called session. Unknown or empty labels never match, so an
     uncertain comparison admits a possible duplicate rather than hiding a
     new bill.
     """
+    called_a = _called_session(session_a, state)
+    called_b = _called_session(session_b, state)
+    if called_a or called_b:
+        return called_a == called_b
     if bool(_SPECIAL_RE.search(session_a or "")) != bool(
         _SPECIAL_RE.search(session_b or "")
     ):

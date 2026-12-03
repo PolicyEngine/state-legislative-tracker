@@ -70,6 +70,8 @@ jobs:
             esac
           fi
 
+      # The status refresh reads each bill's versions in the same request
+      # (one per bill) and moves bill_text_url to the latest version's link.
       # Day 1: Refresh top 200 bills by confidence
       - name: Refresh bills 1-200
         if: steps.phase.outputs.phase == 'day_1'
@@ -118,11 +120,16 @@ jobs:
         if: steps.phase.outputs.phase == 'day_3'
         run: python scripts/auto_triage.py
 
-      # Bills whose text changed since they were scored (a new version or a
-      # committee substitute) get rescored. It reads legislature sites, not
-      # OpenStates, and at most 30 bills a run.
-      - name: Re-triage bills whose text changed
+      # Bills with a new text version since they were scored (a committee
+      # substitute, an engrossed version) get rescored: the status refresh
+      # moved their bill_text_url to the latest OpenStates version, and the
+      # link is compared before any text is read. A text that changes at the
+      # same link is not detected, and only bills the refresh reaches (the
+      # top 500 scored state bills) can get a new link. It reads at most 30
+      # texts from legislature sites, not OpenStates.
+      - name: Re-triage bills with a new text version
         if: steps.phase.outputs.phase == 'day_3'
+        timeout-minutes: 30
         run: python scripts/auto_triage.py --retriage-changed --limit 30
 
       # Days 1-2: refresh federal bill statuses only (discovery + triage run

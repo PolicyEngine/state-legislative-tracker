@@ -29,3 +29,16 @@ def test_funnel_counts_by_session():
     table = fun.markdown(counts)
     assert "| 2027 | 4 | 3 | 1 | 1 | 0 | 1 | 1 | 0 | 0 | 1 | 1 | 8 |" in table
     assert list(fun.funnel(bills, research, since=2027)) == [2027]
+
+
+def test_priority_is_recomputed_with_stage_and_companions():
+    signals = {"breadth": "targeted", "fiscal_size": "medium", "stage_points": 6}
+    title = "Income tax; child tax credit; increase the credit amount"
+    house = {"bill_id": 1, "state": "MN", "bill_number": "HF 10", "session_name": "94", "title": title,
+             "status": "Introduced", "priority_score": 46, "priority_signals": signals}
+    senate = {**house, "bill_id": 2, "bill_number": "SF 12", "status": "Passed One Chamber"}
+    v1 = {"bill_id": 3, "state": "MN", "bill_number": "HF 99", "priority_score": None}
+    fun.with_current_priority([house, senate, v1])
+    # The House bill gains its companion's 5 points; the Senate bill also
+    # gains 10 for passing a chamber; a v1 row keeps its stored score.
+    assert (house["priority_score"], senate["priority_score"], v1["priority_score"]) == (51, 61, None)

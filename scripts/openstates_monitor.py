@@ -28,9 +28,11 @@ Usage:
 Get a free API key at: https://openstates.org/accounts/signup/
 
 Rate limits (free tier): 10 requests/min, 250 requests/day.
-An all-states scan uses one request per query page plus one for the
-legislative sessions; --max-requests stops the scan before the daily
-quota runs out (the status refresh shares it).
+An all-states scan uses one request per query page plus a page or two
+for the legislative sessions, and every retry counts as a request.
+--max-requests caps the total: each search reads at most an even share of
+what is left, and the scan stops once it is used, before the daily quota
+runs out (the status refresh shares it).
 
 Each bill is read with its sponsorships, abstracts, versions and sources,
 so a processed bill carries its sponsors, introduced date and a bill text
@@ -44,7 +46,7 @@ import hashlib
 import argparse
 import time
 import requests
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from bill_identity import ProcessedBills
 
@@ -53,14 +55,16 @@ from bill_identity import ProcessedBills
 OPENSTATES_API_KEY = os.environ.get("OPENSTATES_API_KEY")
 OPENSTATES_BASE_URL = "https://v3.openstates.org"
 
-# Search queries for PolicyEngine-relevant bills
-# Search queries for PolicyEngine-relevant bills, in priority order: when
-# --max-requests runs out, the queries at the end are the ones skipped.
+# Search queries for PolicyEngine-relevant bills, in priority order. Each
+# search reads at most an even share of the request budget left (see
+# page_share), so a query with many pages cannot starve the ones after it;
+# the order matters only when the budget is smaller than the searches.
 SEARCH_QUERIES = [
     "income tax rate",
     "flat tax",
     "child tax credit",
     "earned income tax credit",
+    "SNAP benefits",  # the only SNAP query
     "standard deduction",
     "tax bracket",
     "personal exemption",
@@ -73,7 +77,6 @@ SEARCH_QUERIES = [
     "working families tax credit",
     "overtime income tax",
     "tip income",
-    "SNAP benefits",
     "EITC",
 ]
 
@@ -85,6 +88,8 @@ BILL_INCLUDES = ["sponsorships", "abstracts", "versions", "sources"]
 # runs; --since sets an explicit date for a backfill.
 DEFAULT_SINCE_DAYS = 45
 DEFAULT_MAX_REQUESTS = 150
+# Most pages one search reads (20 bills a page), budget permitting.
+MAX_PAGES_PER_SEARCH = 10
 
 # All 50 US states + DC — OpenStates uses lowercase jurisdiction names
 ALL_US_STATES = [
@@ -125,14 +130,15 @@ ABBR_TO_STATE = {v: k for k, v in STATE_ABBR.items()}
 # Searches reach back to January of the previous year, which keeps two-year
 # sessions and bills prefiled late in the year in view.
 TARGET_SESSION_YEAR = int(
-    os.environ.get("TARGET_SESSION_YEAR") or datetime.now(timezone.utc).year
+    os.environ.get("TARGET_SESSION_YEAR") or datetime.now(UTC).year
 )
 
 
 # ============== OpenStates API ==============
 
 class RequestBudget:
-    """Counts OpenStates requests and refuses one past the cap."""
+    """Counts OpenStates HTTP requests, retries included, and refuses one
+    past the cap."""
 
     def __init__(self, cap=None):
         self.cap = cap
@@ -140,6 +146,10 @@ class RequestBudget:
 
     def exhausted(self):
         return self.cap is not None and self.used >= self.cap
+
+    def remaining(self):
+        """Requests left, or None without a cap."""
+        return None if self.cap is None else max(0, self.cap - self.used)
 
     def spend(self):
         if self.exhausted():
@@ -155,15 +165,20 @@ BUDGET = RequestBudget()
 
 
 def openstates_request(endpoint, params=None, max_retries=3):
-    """Make a request to the OpenStates API v3 with retry on rate limit."""
+    """Make a request to the OpenStates API v3 with retry on rate limit.
+
+    Every HTTP attempt spends one request from BUDGET, so 429 and 5xx
+    retries count against --max-requests; BudgetExhausted stops a retry
+    the budget cannot pay for.
+    """
     if not OPENSTATES_API_KEY:
         raise ValueError("OPENSTATES_API_KEY environment variable not set")
-    BUDGET.spend()
 
     headers = {"X-API-KEY": OPENSTATES_API_KEY}
     url = f"{OPENSTATES_BASE_URL}{endpoint}"
 
     for attempt in range(max_retries):
+        BUDGET.spend()
         try:
             response = requests.get(url, headers=headers, params=params or {}, timeout=45)
         except requests.RequestException as e:
@@ -188,12 +203,20 @@ def openstates_request(endpoint, params=None, max_retries=3):
         return response.json()
 
     # Final attempt without retry
+    BUDGET.spend()
     response = requests.get(url, headers=headers, params=params or {}, timeout=45)
     response.raise_for_status()
     return response.json()
 
 
-def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20, max_pages=10, since=None):
+def search_bills_openstates(
+    query,
+    jurisdiction=None,
+    session=None,
+    per_page=20,
+    max_pages=MAX_PAGES_PER_SEARCH,
+    since=None,
+):
     """
     Search for bills via OpenStates API.
 
@@ -206,7 +229,10 @@ def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20,
         since: Only bills OpenStates created on or after this ISO date
 
     Returns:
-        List of bill dicts from OpenStates
+        (bills, stop): the bill dicts read from OpenStates, and why the
+        search ended before its last page: "budget" when the request budget
+        ran out, "page_cap" when max_pages came first, "error" when a page
+        failed, or None when every page was read.
     """
     params = {
         "q": query,
@@ -227,7 +253,7 @@ def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20,
         params["page"] = page
         if BUDGET.exhausted():
             print(f"  Request budget used; stopping '{query}' at page {page}")
-            break
+            return all_results, "budget"
         try:
             data = openstates_request("/bills", params)
             results = data.get("results", [])
@@ -236,17 +262,36 @@ def search_bills_openstates(query, jurisdiction=None, session=None, per_page=20,
             # Check if there are more pages
             pagination = data.get("pagination", {})
             total_pages = pagination.get("max_page", 1)
-            if page >= total_pages:
-                break
-
-            # Free tier: 10 requests/min, so ~6s between requests
-            time.sleep(6)
-
+        except BudgetExhausted:
+            # Retries of this page used the rest of the budget.
+            print(f"  Request budget used; stopping '{query}' at page {page}")
+            return all_results, "budget"
         except Exception as e:
             print(f"  Warning: Search page {page} failed for '{query}': {e}")
-            break
+            return all_results, "error"
 
-    return all_results
+        if page >= total_pages:
+            return all_results, None
+        if page == max_pages:
+            print(f"  Page cap: read {page} of {total_pages} pages for '{query}'")
+            return all_results, "page_cap"
+
+        # Free tier: 10 requests/min, so ~6s between requests
+        time.sleep(6)
+
+    return all_results, None
+
+
+def page_share(searches_left):
+    """Pages the next search may read: the request budget left, split
+    evenly over the searches still to run (this one included), from 1 to
+    MAX_PAGES_PER_SEARCH. A query with many pages cannot use up the budget
+    of the queries after it, and pages a short query leaves unread go to
+    the later ones."""
+    remaining = BUDGET.remaining()
+    if remaining is None:
+        return MAX_PAGES_PER_SEARCH
+    return max(1, min(MAX_PAGES_PER_SEARCH, remaining // max(1, searches_left)))
 
 
 # ============== Legislative sessions ==============
@@ -274,7 +319,7 @@ def fetch_sessions():
             results.extend(data.get("results", []))
             if page >= (data.get("pagination") or {}).get("max_page", 1):
                 break
-    except Exception as e:
+    except (requests.RequestException, ValueError, BudgetExhausted) as e:
         print(f"Warning: could not read legislative sessions: {e}")
     return sessions_by_state(results)
 
@@ -412,7 +457,9 @@ def normalize_bill(os_bill, sessions=None):
         # App v3's bill overview: who introduced it, when, and its text.
         "sponsors": bill_sponsors(os_bill),
         # OpenStates gives a timestamp ("2026-11-16T05:00:00+00:00"); the
-        # column is a date.
+        # column is a date. The slice keeps the date as written, so it
+        # expects midnight-local timestamps (05:00 UTC is midnight Eastern):
+        # a late-evening local time written in UTC would land a day later.
         "introduced_date": (os_bill.get("first_action_date") or "")[:10] or None,
         "bill_text_url": bill_text_url(os_bill),
         **session_fields(state_abbr, session, sessions or {}),
@@ -433,6 +480,40 @@ def _generate_bill_id(openstates_id):
 
 
 # ============== Relevance Filter ==============
+
+# Text that puts a bill on the personal income tax. New York's real property
+# tax credit (Tax Law 606(e), form IT-214) and circuit breaker credits are
+# income tax credits, although they name a property tax.
+INCOME_TAX_CONTEXT = (
+    "income tax",
+    "circuit breaker",
+    "606 of the tax law",
+    "tax law 606",
+    "tax law section 606",
+    "tax law § 606",
+    "tax law §606",
+)
+
+# Overtime is in scope as an income tax exclusion or deduction; the more
+# common labor law bills on overtime pay are not. These phrases name the
+# tax change; bare "overtime" counts only next to income tax context.
+OVERTIME_TAX_PHRASES = (
+    "qualified overtime",
+    "tax on overtime",
+    "overtime income",
+    "exclude overtime",
+    "excludes overtime",
+    "exclusion of overtime",
+    "exclusion for overtime",
+    "overtime exclusion",
+    "exempt overtime",
+    "exempts overtime",
+    "deduction for overtime",
+    "overtime deduction",
+    "subtraction for overtime",
+    "overtime subtraction",
+)
+
 
 def is_relevant_bill(bill):
     """
@@ -466,13 +547,17 @@ def is_relevant_bill(bill):
         "retirement income", "pension income", "pension exclusion",
         "social security benefits", "social security income",
         "renter's credit", "renters' credit", "renters credit", "rent rebate",
-        "overtime", "tip income", "qualified tips",
+        "tip income", "qualified tips",
+        # Broad on purpose (recall first; triage drops the noise). The
+        # exclusions below still apply, e.g. to film production credits.
         "income tax credit", "income tax exemption", "income tax deduction",
         "income tax rebate",
     ]
 
     # Local property tax credits (on a vehicle or a home's assessed value)
-    # are out of scope even though they say "property tax credit".
+    # are out of scope even though they say "property tax credit". They are
+    # dropped only when nothing in the text puts the bill on the income tax:
+    # New York's real property tax credit is an income tax credit.
     never_relevant = ["personal property tax", "real property tax credit"]
 
     # Phrases that name a household income tax or credit change outright.
@@ -500,7 +585,7 @@ def is_relevant_bill(bill):
         "businesses that develop", "local employment",
         "model management",
         # Specific industry credits
-        "film tax credit", "film,", "postproduction",
+        "film tax credit", "film,", "film production", "postproduction",
         "film and television", "television production",
         "entertainment production",
         "agricultural tax credit", "hemp", "timber",
@@ -603,16 +688,29 @@ def is_relevant_bill(bill):
         "cannabis", "marijuana", "vapor product", "tobacco", "alcoholic beverages",
     ]
 
-    if any(kw in title for kw in never_relevant):
+    income_tax_context = any(m in title for m in INCOME_TAX_CONTEXT)
+
+    if not income_tax_context and any(kw in title for kw in never_relevant):
         return False
 
     if any(kw in title for kw in always_relevant):
         return True
 
+    if income_tax_context:
+        # A property tax mention does not drop an income tax bill (an omnibus
+        # bill, or an income tax credit for property taxes); the other
+        # exclusions still do.
+        exclude_keywords = [kw for kw in exclude_keywords if kw != "property tax"]
+
     if any(kw in title for kw in exclude_keywords):
         return False
 
-    return any(kw in title for kw in relevant_keywords)
+    if any(kw in title for kw in relevant_keywords):
+        return True
+
+    return any(p in title for p in OVERTIME_TAX_PHRASES) or (
+        income_tax_context and "overtime" in title
+    )
 
 
 # ============== Supabase Functions ==============
@@ -732,7 +830,10 @@ def run_search_scan(supabase, states, queries, dry_run, since=None, sessions=Non
     """
     Search-based scan: keyword queries across states (ad-hoc mode).
 
-    Returns (new_bills, stats).
+    Returns (new_bills, stats). Besides the skip counts, stats lists the
+    queries the request budget skipped (never started) or cut short
+    (partial), those stopped at their page cap with pages left, and those
+    with a failed page.
     """
     processed = get_processed_bills(supabase)
     print(f"Previously processed: {len(processed)} bills")
@@ -742,40 +843,36 @@ def run_search_scan(supabase, states, queries, dry_run, since=None, sessions=Non
     skipped_irrelevant = 0
     candidate_bills = {}  # bill_id -> (normalized_bill, matched_query)
 
-    skipped_queries = []
+    skipped_queries = []  # the budget was used before the query started
+    partial_queries = []  # the budget ran out partway through the query
+    capped_queries = []  # stopped at the page cap with pages left
+    failed_queries = []  # a page failed
+    targets = states or [None]  # None: one search across all states
+    searches_left = len(queries) * len(targets)
+
     for qi, query in enumerate(queries):
         if BUDGET.exhausted():
             skipped_queries.append(query)
             continue
         print(f"Searching: '{query}'")
 
-        if states:
-            for si, state_abbr in enumerate(states):
-                jurisdiction = ABBR_TO_STATE.get(state_abbr, state_abbr)
-                results = search_bills_openstates(
-                    query, jurisdiction=jurisdiction, since=since
-                )
-                print(f"  {state_abbr}: {len(results)} results")
-
-                for os_bill in results:
-                    normalized = normalize_bill(os_bill, sessions)
-
-                    if processed.contains(normalized):
-                        skipped_processed += 1
-                        continue
-
-                    if not is_relevant_bill(os_bill):
-                        skipped_irrelevant += 1
-                        continue
-
-                    candidate_bills[normalized["bill_id"]] = (normalized, query)
-
-                # Delay between states within a query
-                if si < len(states) - 1:
-                    time.sleep(6)
-        else:
-            results = search_bills_openstates(query, since=since)
-            print(f"  All states: {len(results)} results")
+        stops = set()
+        for si, state_abbr in enumerate(targets):
+            if BUDGET.exhausted():
+                stops.add("budget")
+                left = ", ".join(targets[si:])
+                print(f"  Request budget used; not searched: {left}")
+                break
+            jurisdiction = state_abbr and ABBR_TO_STATE.get(state_abbr, state_abbr)
+            results, stop = search_bills_openstates(
+                query,
+                jurisdiction=jurisdiction,
+                max_pages=page_share(searches_left),
+                since=since,
+            )
+            searches_left -= 1
+            stops.add(stop)
+            print(f"  {state_abbr or 'All states'}: {len(results)} results")
 
             for os_bill in results:
                 normalized = normalize_bill(os_bill, sessions)
@@ -790,8 +887,19 @@ def run_search_scan(supabase, states, queries, dry_run, since=None, sessions=Non
 
                 candidate_bills[normalized["bill_id"]] = (normalized, query)
 
+            # Delay between states within a query
+            if si < len(targets) - 1 and not BUDGET.exhausted():
+                time.sleep(6)
+
+        if "budget" in stops:
+            partial_queries.append(query)
+        elif "page_cap" in stops:
+            capped_queries.append(query)
+        if "error" in stops:
+            failed_queries.append(query)
+
         # Delay between queries (free tier: 10 req/min)
-        if qi < len(queries) - 1:
+        if qi < len(queries) - 1 and not BUDGET.exhausted():
             time.sleep(6)
 
     new_bills = list(candidate_bills.values())
@@ -799,6 +907,9 @@ def run_search_scan(supabase, states, queries, dry_run, since=None, sessions=Non
         "skipped_processed": skipped_processed,
         "skipped_irrelevant": skipped_irrelevant,
         "skipped_queries": skipped_queries,
+        "partial_queries": partial_queries,
+        "capped_queries": capped_queries,
+        "failed_queries": failed_queries,
     }
     return new_bills, stats
 
@@ -837,7 +948,7 @@ def main():
     states = args.states.split(",") if args.states else None
     queries = [args.query] if args.query else SEARCH_QUERIES
     since = args.since or (
-        datetime.now(timezone.utc).date() - timedelta(days=DEFAULT_SINCE_DAYS)
+        datetime.now(UTC).date() - timedelta(days=DEFAULT_SINCE_DAYS)
     ).isoformat()
     BUDGET.cap = args.max_requests
 
@@ -866,8 +977,14 @@ def main():
     print(f"  Skipped (not relevant): {stats['skipped_irrelevant']}")
     print(f"  New relevant bills: {len(new_bills)}")
     print(f"  OpenStates requests: {BUDGET.used} of {BUDGET.cap}")
-    if stats["skipped_queries"]:
-        print(f"  Queries skipped for budget: {', '.join(stats['skipped_queries'])}")
+    for key, label in (
+        ("skipped_queries", "Queries skipped for budget"),
+        ("partial_queries", "Queries cut short by the budget (partial)"),
+        ("capped_queries", "Queries stopped at their page cap"),
+        ("failed_queries", "Queries with a failed page"),
+    ):
+        if stats[key]:
+            print(f"  {label}: {', '.join(stats[key])}")
     print()
 
     if not new_bills:

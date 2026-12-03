@@ -24,10 +24,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from bill_identity import is_encoded, research_id, session_start_year  # noqa: E402
-from triage_core import triage_band  # noqa: E402
+from triage_core import current_priority, triage_band  # noqa: E402
 
 PAGE = 1000
 BILL_COLUMN_SETS = (
+    "bill_id, state, bill_number, session_name, title, status, confidence_score, "
+    "skipped_reason, priority_score, priority_signals, introduced_date, auto_encode_status",
     "bill_id, state, bill_number, session_name, confidence_score, skipped_reason, "
     "priority_score, introduced_date, auto_encode_status",
     "bill_id, state, bill_number, session_name, confidence_score, skipped_reason, "
@@ -121,6 +123,18 @@ def markdown(counts) -> str:
     return "\n".join(lines) + "\n"
 
 
+def with_current_priority(bills):
+    """Priority as of today, as the state issues compute it: the stored
+    signals with each bill's current stage and any companion among the
+    state's bills. Bills without stored signals keep their stored score."""
+    by_state = defaultdict(list)
+    for b in bills:
+        by_state[b.get("state")].append(b)
+    for b in bills:
+        b["priority_score"] = current_priority(b, by_state[b.get("state")])
+    return bills
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--since", type=int, help="Only sessions starting in this year or later")
@@ -130,6 +144,7 @@ def main():
 
     supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
     bills = read_all(supabase, "processed_bills", BILL_COLUMN_SETS)
+    with_current_priority(bills)
     research = read_all(supabase, "research", RESEARCH_COLUMN_SETS, {"type": "bill"})
     print(f"## Bill intake funnel ({datetime.now().date()})\n")
     print(markdown(funnel(bills, research, since=args.since)))

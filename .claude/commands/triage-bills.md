@@ -27,7 +27,7 @@ python scripts/auto_triage.py --state GA --propose /tmp/triage-ga.json   # add -
 Drop `--state` for every state. Each proposal holds the bill and a `result` with:
 
 - `confidence_score`: modelability, 0-100 (rubric below);
-- `priority_score`: 0-100, from breadth and fiscal size (the model's read of the text) plus stage, bipartisan sponsors, a companion bill and ten or more sponsors;
+- `priority_score`: 0-100, from breadth and fiscal size (the model's read of the text) plus stage (from the status label; 0 for a dead or vetoed bill), bipartisan sponsors, a companion bill from the other chamber (any processed bill in the state, not only this run's) and ten or more sponsors;
 - `reform_type`, `candidate_parameters` (paths from the parameter list; anything not in it is dropped) and `scoring_reasoning`;
 - `triage_text_source`: `bill_text` when the model read the bill, `summary` when only the title and summary were available.
 
@@ -68,7 +68,7 @@ Then ask the user to approve, adjust or skip bills. Apply their changes to the p
 python scripts/auto_triage.py --apply /tmp/triage-ga.json
 ```
 
-This saves each approved result and rebuilds the `[ST] Bill Triage` issue for every state it touched. The issue tables list Score and Priority, highest priority first within each band. Add `--skip-issues` to save without touching the issues.
+This saves each approved result and rebuilds the `[ST] Bill Triage` issue for every state it touched. The issue tables list Score and Priority, highest priority first within each band. The issue's Priority is recomputed when the issue is built, from the stored signals with each bill's current status and companions, so a bill that passed a chamber since triage moves up. Add `--skip-issues` to save without touching the issues.
 
 ### Step 5: Show Summary
 

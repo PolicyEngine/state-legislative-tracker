@@ -19,12 +19,19 @@ Usage:
     python scripts/auto_triage.py --dry-run
     python scripts/auto_triage.py --state GA --propose proposals.json   # score, save nothing
     python scripts/auto_triage.py --apply proposals.json                # save approved scores
-    python scripts/auto_triage.py --retriage-changed --limit 50          # rescore changed texts
+    python scripts/auto_triage.py --retriage-changed --limit 30          # rescore new text versions
     python scripts/auto_triage.py --state GA --propose p.json --via claude-code  # score with your Claude Code login
 
 policyengine-us must be installed for the parameter list
 (`pip install --no-deps policyengine-us` is enough), and pyyaml and pypdf
 for the list and PDF bill texts.
+
+--retriage-changed rescores bills whose bill_text_url changed since they
+were scored: the status refresh (refresh_bill_status.py) moves the link to
+the latest OpenStates version, so a committee substitute or an engrossed
+version is found. A text that changes at the same link is not. The link is
+compared before any text is fetched, and one run fetches at most --limit
+texts (default RETRIAGE_MAX_FETCHES).
 """
 
 import os
@@ -42,6 +49,8 @@ from triage_core import (
     REVIEW_MIN_MODELABILITY,
     REVIEW_MIN_PRIORITY,
     ClaudeCodeClient,
+    current_priority,
+    stored_signals,
     triage_band,
     fetch_bill_text,
     parameter_index,
@@ -53,32 +62,88 @@ BASE_COLUMNS = (
     "bill_id, state, bill_number, session_name, title, description, status, "
     "last_action, last_action_date, legiscan_url, matched_query"
 )
-# From migrations 009 (import) and 011 (triage v2); read when present.
-EXTRA_COLUMNS = ", sponsors, bill_text_url, bill_text_sha256"
+# Migration 009 (the import): sponsors and the bill text link.
+COLUMNS_009 = ", sponsors, bill_text_url"
+# Migration 011 (triage v2): what each score was based on.
+COLUMNS_011 = ", bill_text_sha256, priority_signals, priority_score"
+# What a run loses when a migration is missing, printed once by name.
+MISSING_MIGRATION_EFFECTS = {
+    "011": (
+        "processed_bills has no triage v2 columns (migration 011): "
+        "--retriage-changed finds nothing, and saves keep the v1 fields only"
+    ),
+    "009": (
+        "processed_bills has no sponsors or bill_text_url (migration 009): "
+        "triage reads titles and summaries only and sees no sponsors"
+    ),
+}
+_warned = set()
 
+# Bill texts one --retriage-changed run fetches at most (--limit overrides).
+RETRIAGE_MAX_FETCHES = 30
 
 PAGE = 1000  # Supabase returns at most 1,000 rows per request
 
 
-def select_bills(supabase, build):
-    """Run a processed_bills query, every page of it (the query must order
-    by bill_id so pages don't overlap), with the 009/011 columns, falling
-    back to the base columns when those migrations aren't applied yet."""
-    def every_page(cols):
-        rows, offset = [], 0
-        while True:
-            data = build(cols).range(offset, offset + PAGE - 1).execute().data
-            rows.extend(data)
-            if len(data) < PAGE:
-                return rows
-            offset += PAGE
+def _missing_column(err) -> bool:
+    return "column" in str(err) or "PGRST" in str(err)
 
-    try:
-        return every_page(BASE_COLUMNS + EXTRA_COLUMNS)
-    except Exception as e:
-        if "column" not in str(e) and "PGRST" not in str(e):
-            raise
-        return every_page(BASE_COLUMNS)
+
+def _warn_missing(migration):
+    if migration not in _warned:
+        _warned.add(migration)
+        print(f"Warning: {MISSING_MIGRATION_EFFECTS[migration]}")
+
+
+def every_page(build, cols):
+    """Every page of a processed_bills query (it must order by bill_id so
+    pages don't overlap)."""
+    rows, offset = [], 0
+    while True:
+        data = build(cols).range(offset, offset + PAGE - 1).execute().data
+        rows.extend(data)
+        if len(data) < PAGE:
+            return rows
+        offset += PAGE
+
+
+def select_bills(supabase, build):
+    """Run a processed_bills query, every page of it, with the 009 and 011
+    columns. When 011 is missing it keeps the 009 columns (sponsors and the
+    text link); when 009 is missing too, the base columns. Each fallback
+    prints what the run loses."""
+    attempts = [
+        (COLUMNS_009 + COLUMNS_011, ()),
+        (COLUMNS_009, ("011",)),
+        ("", ("011", "009")),
+    ]
+    for i, (extra, missing) in enumerate(attempts):
+        try:
+            rows = every_page(build, BASE_COLUMNS + extra)
+        except Exception as e:
+            if i == len(attempts) - 1 or not _missing_column(e):
+                raise
+            continue
+        for migration in missing:
+            _warn_missing(migration)
+        return rows
+
+
+POOL_COLUMNS = "bill_id, state, bill_number, session_name, title"
+
+
+def state_bills(supabase, state):
+    """Number, session and title of every processed bill in a state, scored
+    or not: the pool the companion check searches, so a companion imported
+    in an earlier run counts."""
+    return every_page(
+        lambda cols: supabase.table("processed_bills")
+        .select(cols)
+        .eq("state", state)
+        .order("bill_id"),
+        POOL_COLUMNS,
+    )
+
 
 def fetch_unscored_bills(supabase, limit=None, state=None):
     """Fetch bills that need scoring."""
@@ -104,9 +169,33 @@ def fetch_unscored_bills(supabase, limit=None, state=None):
     return bills
 
 
-def fetch_changed_bills(supabase, limit=None, state=None, session=None):
-    """Scored, unencoded bills whose current text differs from the text they
-    were triaged on (a new version or a committee substitute)."""
+def retriage_candidates(rows, encoded_ids, encoded_rids, state=None):
+    """Scored, unencoded bills whose bill_text_url differs from the link
+    they were scored on (priority_signals.text_url), highest priority first.
+    Bills scored before the link was recorded (v1 scores) have no text_url
+    and are left alone."""
+    out = []
+    for bill in rows:
+        if state and bill["state"] != state:
+            continue
+        signals = stored_signals(bill)
+        url = bill.get("bill_text_url")
+        if "text_url" not in signals or not url or url == signals["text_url"]:
+            continue
+        if is_encoded(bill, encoded_ids, encoded_rids):
+            continue
+        out.append(bill)
+    return sorted(
+        out, key=lambda b: (-(b.get("priority_score") or 0), -(b.get("confidence_score") or 0))
+    )
+
+
+def fetch_changed_bills(supabase, max_fetches=RETRIAGE_MAX_FETCHES, state=None, session=None):
+    """Bills with a new text version since triage: (changed, moved).
+    changed is [(bill, text)] whose text differs from the text they were
+    scored on; moved is the bills whose new link holds the same text. Links
+    are compared first, and at most max_fetches texts are fetched; a fetch
+    that fails is tried again on the next run."""
     rows = select_bills(
         supabase,
         lambda cols: supabase.table("processed_bills")
@@ -118,25 +207,39 @@ def fetch_changed_bills(supabase, limit=None, state=None, session=None):
     encoded = supabase.table("research").select("id, legiscan_bill_id").eq("type", "bill").execute()
     encoded_ids = {r["legiscan_bill_id"] for r in encoded.data if r.get("legiscan_bill_id")}
     encoded_rids = {r["id"] for r in encoded.data}
-    changed = []
-    for bill in rows:
-        if state and bill["state"] != state:
-            continue
-        if not bill.get("bill_text_url") or is_encoded(bill, encoded_ids, encoded_rids):
-            continue
+    candidates = retriage_candidates(rows, encoded_ids, encoded_rids, state)
+    if len(candidates) > max_fetches:
+        print(f"{len(candidates)} bills have a new text link; reading the first {max_fetches}")
+    changed, moved = [], []
+    for bill in candidates[:max_fetches]:
         text = fetch_bill_text(bill["bill_text_url"], session=session)
-        if text and text["sha256"] != bill.get("bill_text_sha256"):
+        if text is None:
+            continue
+        if text["sha256"] == bill.get("bill_text_sha256"):
+            moved.append(bill)
+        else:
             changed.append((bill, text))
-        if limit and len(changed) >= limit:
-            break
-    return changed
+    return changed, moved
 
 
-def score_bills(client, bills, *, read_text=True, texts=None, session=None, log=print, workers=1):
+def record_text_url(supabase, bill):
+    """Point a bill's priority_signals.text_url at its current link without
+    rescoring it (the new link holds the text it was scored on)."""
+    signals = {**stored_signals(bill), "text_url": bill["bill_text_url"]}
+    supabase.table("processed_bills").update({"priority_signals": signals}).eq(
+        "bill_id", bill["bill_id"]
+    ).execute()
+
+
+def score_bills(
+    client, bills, *, read_text=True, texts=None, session=None, log=print, workers=1, pool=None
+):
     """Triage each bill; returns [(bill, result)] in state order and an error
     count. Bills are grouped by state so each state's cached parameter list
     is reused; workers > 1 scores that many at once (for the CLI client,
-    whose calls don't share a cache)."""
+    whose calls don't share a cache). pool maps a state to its processed
+    bills (state_bills) for the companion check; without it the check sees
+    only this batch."""
     from concurrent.futures import ThreadPoolExecutor
 
     texts = texts or {}
@@ -149,7 +252,8 @@ def score_bills(client, bills, *, read_text=True, texts=None, session=None, log=
             text = texts.get(bill["bill_id"])
             if text is None and read_text:
                 text = fetch_bill_text(bill.get("bill_text_url"), session=session)
-            result = triage_bill(client, bill, indexes[bill["state"]], text, others=bills)
+            others = (pool or {}).get(bill["state"], []) + list(bills)
+            result = triage_bill(client, bill, indexes[bill["state"]], text, others=others)
             log(
                 f"[{i+1}/{len(ordered)}] {bill['state']} {bill['bill_number']}: "
                 f"{result['confidence_score']} ({result['reform_type']}), "
@@ -161,8 +265,8 @@ def score_bills(client, bills, *, read_text=True, texts=None, session=None, log=
             return bill, None
 
     if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = list(pool.map(one, enumerate(ordered)))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            outcomes = list(executor.map(one, enumerate(ordered)))
     else:
         outcomes = [one(item) for item in enumerate(ordered)]
     scored = [(b, r) for b, r in outcomes if r is not None]
@@ -188,16 +292,24 @@ def build_issue_body(supabase, state):
 
     # Newest columns first; each migration not yet applied drops a set.
     for extra in (
-        ", priority_score, auto_encode_status, auto_encode_pr_url",
-        ", priority_score",
+        ", priority_score, priority_signals, auto_encode_status, auto_encode_pr_url",
+        ", priority_score, priority_signals",
         "",
     ):
         try:
             rows = issue_query(issue_columns + extra).execute().data
             break
         except Exception as e:
-            if "column" not in str(e) and "PGRST" not in str(e):
+            if not extra or not _missing_column(e):
                 raise
+
+    # Priority as of today: the stored signals with each bill's current
+    # stage and any companion among the state's bills, so a bill that
+    # passed a chamber since triage moves up, and an earlier bill gets its
+    # companion points when the later one arrives.
+    pool = state_bills(supabase, state)
+    for b in rows:
+        b["priority_score"] = current_priority(b, pool)
 
     encoded = supabase.table("research") \
         .select("id, status, legiscan_bill_id") \
@@ -355,7 +467,10 @@ def main():
     parser.add_argument(
         "--retriage-changed",
         action="store_true",
-        help="Rescore scored bills whose bill text changed since they were triaged",
+        help=(
+            "Rescore scored bills whose text link changed since they were triaged "
+            f"(a new version); --limit caps the texts fetched (default {RETRIAGE_MAX_FETCHES})"
+        ),
     )
     args = parser.parse_args()
 
@@ -385,10 +500,17 @@ def main():
     )
     texts = {}
     if args.retriage_changed:
-        changed = fetch_changed_bills(supabase, limit=args.limit, state=state)
+        changed, moved = fetch_changed_bills(
+            supabase, max_fetches=args.limit or RETRIAGE_MAX_FETCHES, state=state
+        )
         bills = [bill for bill, _ in changed]
         texts = {bill["bill_id"]: text for bill, text in changed}
-        print(f"Found {len(bills)} bills whose text changed since triage")
+        print(f"Found {len(bills)} bills with a new text version since triage")
+        if moved:
+            print(f"{len(moved)} bills have a new link to the same text; recording the link")
+            if not (args.dry_run or args.propose):
+                for bill in moved:
+                    record_text_url(supabase, bill)
     else:
         bills = fetch_unscored_bills(supabase, limit=args.limit, state=state)
         print(f"Found {len(bills)} unscored bills")
@@ -397,7 +519,11 @@ def main():
         print("Nothing to triage.")
         return 0
 
-    scored, errors = score_bills(client, bills, read_text=not args.no_text, texts=texts)
+    # Every processed bill in these states, for the companion check.
+    pool = {s: state_bills(supabase, s) for s in sorted({b["state"] for b in bills})}
+    scored, errors = score_bills(
+        client, bills, read_text=not args.no_text, texts=texts, pool=pool
+    )
     print(f"\nScored: {len(scored)}, Errors: {errors}")
 
     if args.propose:

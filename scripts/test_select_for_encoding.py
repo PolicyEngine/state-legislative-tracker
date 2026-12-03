@@ -174,3 +174,14 @@ def test_zero_padded_bill_numbers_count_as_encoded():
     padded = bill(1, number="SB00078", session="2027_28")
     assert sel.why_skipped(padded, set(), {"ga-sb78-2027"}, set(), NOW) == "already encoded"
 
+
+
+def test_read_rows_orders_by_the_priority_as_of_today():
+    # Triaged at introduction (46), then passed a chamber: the picks see 56,
+    # as the state issues do.
+    signals = {"breadth": "targeted", "fiscal_size": "medium", "stage_points": 6}
+    passed = {**bill(1), "status": "Passed One Chamber", "priority_score": 46, "priority_signals": signals}
+    still = {**bill(2), "status": "Introduced", "priority_score": 46, "priority_signals": signals}
+    v1 = {**bill(3), "priority_score": None}
+    rows = sel.read_rows(FakeDB({"processed_bills": [passed, still, v1]}))
+    assert [b["priority_score"] for b in rows] == [56, 46, None]

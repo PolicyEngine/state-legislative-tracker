@@ -36,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from bill_identity import is_encoded, research_id, session_start_year  # noqa: E402
-from triage_core import AUTO_ENCODE_MIN_MODELABILITY, triage_band  # noqa: E402
+from triage_core import AUTO_ENCODE_MIN_MODELABILITY, current_priority, triage_band  # noqa: E402
 
 MIN_SESSION_YEAR = int(os.environ.get("AUTO_ENCODE_MIN_SESSION_YEAR", "2027"))
 MAX_ATTEMPTS = int(os.environ.get("AUTO_ENCODE_MAX_ATTEMPTS", "2"))
@@ -46,8 +46,8 @@ RETRY_DAYS = int(os.environ.get("AUTO_ENCODE_RETRY_DAYS", "7"))
 FINAL_OUTCOMES = {"pr_opened", "structural", "not_modelable"}
 BASE_COLUMNS = "bill_id, state, bill_number, session_name, title, confidence_score"
 COLUMNS = (
-    BASE_COLUMNS + ", priority_score, triage_version, introduced_date, "
-    "auto_encode_status, auto_encode_attempts, auto_encode_attempted_at"
+    BASE_COLUMNS + ", status, priority_score, priority_signals, triage_version, "
+    "introduced_date, auto_encode_status, auto_encode_attempts, auto_encode_attempted_at"
 )
 PAGE = 1000
 
@@ -62,12 +62,17 @@ def read_rows(supabase, allow_base_columns=False):
     allow_base_columns (a manual run on one named bill): then the bills come
     without priority or auto-encode history."""
     try:
-        return _read(supabase, COLUMNS)
+        rows = _read(supabase, COLUMNS)
     except MissingColumns:
         if not allow_base_columns:
             raise
         print("Warning: migrations 011/012 not applied; reading v1 scores only")
         return _read(supabase, BASE_COLUMNS)
+    # Priority as of today (the stored signals with the current stage), as
+    # the state issues show it; it orders the picks.
+    for b in rows:
+        b["priority_score"] = current_priority(b)
+    return rows
 
 
 def _read(supabase, columns):
