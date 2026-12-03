@@ -79,6 +79,23 @@ jobs:
         with:
           ref: main
 
+      # p454: record the approved report in the CRM (docs/APP_V3_BILL_CONTRACT.md,
+      # section 5). The script reads the research row and posts it with a
+      # service token. Unset secrets mean a notice; a CRM error is a warning.
+      # It never fails the publish, and continue-on-error backs that up.
+      - name: Record the report in the CRM
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          REFORM_ID: ${{ steps.extract.outputs.reform_id }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
+          CRM_PUBLICATIONS_URL: ${{ secrets.CRM_PUBLICATIONS_URL }}
+          CRM_PUBLICATIONS_TOKEN: ${{ secrets.CRM_PUBLICATIONS_TOKEN }}
+          CRM_PUBLICATIONS_PROJECT_ID: ${{ vars.CRM_PUBLICATIONS_PROJECT_ID }}
+        run: python3 scripts/record_publication.py
+
       - name: Install Modal
         run: pip install modal
 
