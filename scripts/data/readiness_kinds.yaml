@@ -21,10 +21,13 @@
 kinds:
   income_tax_rate:
     label: Income tax rate
+    # Every state with a wage income tax matches one of these (the tests
+    # check the 41 states and DC against the traced map).
     params:
       - "gov.states.{st}.tax.income.rate"
       - "gov.states.{st}.tax.income.rates*"
       - "gov.states.{st}.tax.income.main.*"
+      - "gov.states.{st}.tax.income.agi_rate"  # Indiana's flat rate on AGI
     key_inputs:
       adjusted_gross_income: the base the rate applies to
       tax_unit_is_filer: the number of returns a rate change reaches

@@ -1,11 +1,21 @@
 """Tests for scripts/readiness_lookup.py, on saved slices of the live sources.
 
-The fixtures under scripts/test_data/readiness/ were cut from the
-calibration dashboard (ACS local-area release and the national default),
-App v3's traced dependency map and the scorecard feed on 2026-12-02. No
-test touches the network.
+The fixtures under scripts/test_data/readiness/ are what
+
+    python scripts/readiness_lookup.py --save-fixtures scripts/test_data/readiness
+
+cut from the calibration dashboard (ACS local-area release and the national
+default), App v3's traced dependency map and the scorecard feed on
+2026-12-03. readiness_lookup.cut_fixtures says what each slice keeps:
+Georgia's targets and claims, the Georgia retirement-exclusion part of the
+map, and every state's recorded income tax rate paths.
+test_the_fixtures_are_what_cut_fixtures_makes checks that they still are. No
+test touches the network. Run with:
+
+    uv run --with pytest --with pyyaml pytest scripts/test_readiness_lookup.py
 """
 
+import ast
 import json
 import math
 import sys
@@ -17,6 +27,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 import readiness_lookup as rl  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "test_data" / "readiness"
+# The states with no tax on wages: no income tax at all, or (WA) a tax on
+# capital gains only. Every other state and DC has one.
+NO_WAGE_TAX = {"AK", "FL", "NV", "NH", "SD", "TN", "TX", "WA", "WY"}
 
 
 def _load(name):
@@ -59,6 +72,19 @@ def test_kinds_file_is_complete():
         assert all(isinstance(why, str) and why for why in kind["key_inputs"].values())
 
 
+def test_the_fixtures_are_what_cut_fixtures_makes(sources):
+    cut = rl.cut_fixtures(
+        sources["deps"],
+        sources["kinds"],
+        sources["release_data"],
+        sources["national_data"],
+        sources["scorecard"],
+    )
+    assert sorted(cut) == sorted(p.name for p in FIXTURES.glob("*.json"))
+    for name, data in cut.items():
+        assert data == _load(name), name
+
+
 def test_bracket_reads_resolve_to_the_recorded_scale_node():
     deps = {
         "readers": {"gov.irs.credits.ctc.amount.base": ["ctc_maximum"]},
@@ -75,7 +101,7 @@ def test_the_trace_reaches_the_inputs_a_retirement_exclusion_depends_on(sources)
     resolved = rl.resolve(
         "GA", sources["deps"], sources["kinds"], kind="retirement_exclusion"
     )
-    assert resolved["traced"]
+    assert resolved["traced"] and resolved["status"] == "traced"
     assert "ga_retirement_exclusion_person" in resolved["readers"]
     assert resolved["inputs"]["age"] <= 1
     for variable in (
@@ -96,6 +122,7 @@ def test_a_reform_dict_finds_its_kind(sources):
     resolved = rl.resolve("GA", sources["deps"], sources["kinds"], reform=reform)
     assert resolved["kinds"] == ["retirement_exclusion"]
     assert resolved["readers"] == ["ga_retirement_exclusion_person"]
+    assert resolved["status"] == "traced" and resolved["unrecorded"] == []
 
 
 def test_a_kind_the_trace_never_read_falls_back(sources):
@@ -103,7 +130,106 @@ def test_a_kind_the_trace_never_read_falls_back(sources):
         "GA", sources["deps"], sources["kinds"], kind="renters_credit"
     )
     assert not resolved["traced"]
+    assert resolved["status"] == "fallback"
     assert resolved["readers"] == ["rent"]
+
+
+def test_a_contributed_reform_the_trace_never_read_is_not_resolved(sources):
+    # The tracker scores CT bills on this path. The trace records
+    # gov.contrib.states paths for CO and MI, not this one, and no kind
+    # matches gov.contrib.
+    reform = {
+        "gov.contrib.states.ct.refundable_ctc.in_effect": {
+            "2027-01-01.2100-12-31": True
+        }
+    }
+    result = rl.lookup("CT", reform=reform, **sources)
+    resolved = result["resolved"]
+    assert resolved["status"] == "not resolved"
+    assert result["kinds"] == [] and resolved["readers"] == []
+    assert [r["path"] for r in resolved["unrecorded"]] == list(reform)
+    assert resolved["unrecorded"][0]["kinds"] == []
+    assert result["calibration"]["targeted"] == []
+    assert result["calibration"]["untargeted"] == []
+    assert result["gaps"] == []
+    text = rl.to_markdown(result)
+    assert "### Readiness: CT, no matching kind: not resolved" in text
+    assert "**Not resolved.**" in text and "not a finding of no gaps" in text
+    assert (
+        "`gov.contrib.states.ct.refundable_ctc.in_effect`: the trace did not record this path, and no kind matched it."
+        in text
+    )
+    assert "| Target |" not in text
+
+
+def test_a_mistyped_path_is_not_resolved_and_names_the_recorded_ones(sources):
+    # Kansas's rates are rates.joint and rates.other; there is no rates.single.
+    reform = {
+        "gov.states.ks.tax.income.rates.single[0].rate": {"2027-01-01.2100-12-31": 0.05}
+    }
+    result = rl.lookup("KS", reform=reform, **sources)
+    resolved = result["resolved"]
+    assert resolved["status"] == "not resolved"
+    assert result["kinds"] == ["income_tax_rate", "brackets"]
+    (report,) = resolved["unrecorded"]
+    assert report["kinds"] == ["income_tax_rate", "brackets"]
+    assert "gov.states.ks.tax.income.rates.other" in report["kind_paths_in_state"]
+    # No fallback variables, no untargeted inputs, no gaps.
+    assert resolved["readers"] == [] and resolved["outcomes"] == []
+    assert result["gaps"] == []
+    text = rl.to_markdown(result)
+    assert "though it records 4 parameter(s) of its kind" in text
+    assert "`gov.states.ks.tax.income.rates.other`" in text
+    assert "Check the path" in text and "`--kind income_tax_rate`" in text
+    # The two causes read differently.
+    assert "no kind matched it" not in text
+    assert "may not have this program" not in text
+
+
+def test_a_reform_with_one_recorded_path_is_partly_traced(sources):
+    reform = {
+        "gov.states.ga.tax.income.agi.exclusions.retirement.cap.older": {"2027": 1},
+        "gov.states.ga.tax.income.agi.exclusions.retirement.cap.oldr": {"2027": 1},
+    }
+    result = rl.lookup("GA", reform=reform, **sources)
+    assert result["resolved"]["status"] == "partly traced"
+    assert [r["path"] for r in result["resolved"]["unrecorded"]] == [
+        "gov.states.ga.tax.income.agi.exclusions.retirement.cap.oldr"
+    ]
+    assert result["calibration"]["targeted"]
+    assert "Partly traced" in rl.to_markdown(result)
+
+
+def test_a_reform_of_a_kind_the_state_lacks_falls_back_and_says_so(sources):
+    reform = {"gov.states.ga.tax.income.credits.renters.amount": {"2027": 500}}
+    result = rl.lookup("GA", reform=reform, **sources)
+    assert result["resolved"]["status"] == "fallback"
+    assert result["resolved"]["readers"] == ["rent"]
+    text = rl.to_markdown(result)
+    assert "records no parameter of their kind in GA" in text
+    assert "it records no parameter of its kind (Renter's credit) in GA" in text
+
+
+def test_every_state_with_a_wage_income_tax_has_a_traced_rate(sources):
+    # Indiana's rate is gov.states.in.tax.income.agi_rate.
+    untraced = [
+        state
+        for state in sorted(set(rl.STATES) - NO_WAGE_TAX)
+        if not rl.resolve(
+            state, sources["deps"], sources["kinds"], kind="income_tax_rate"
+        )["traced"]
+    ]
+    assert untraced == []
+    assert len(set(rl.STATES) - NO_WAGE_TAX) == 42  # 41 states and DC
+    indiana = rl.resolve(
+        "IN", sources["deps"], sources["kinds"], kind="income_tax_rate"
+    )
+    assert indiana["paths"] == ["gov.states.in.tax.income.agi_rate"]
+    for state in sorted(NO_WAGE_TAX):
+        resolved = rl.resolve(
+            state, sources["deps"], sources["kinds"], kind="income_tax_rate"
+        )
+        assert resolved["status"] == "fallback", state
 
 
 def test_state_targets_match_by_name_code_or_geoid():
@@ -118,7 +244,21 @@ def test_state_targets_match_by_name_code_or_geoid():
     assert not rl.is_state_target({"level": "state", "geography": "Colorado"}, "GA")
 
 
-def test_georgia_retirement_inputs_fit_closely_but_capital_gains_miss(ga_retirement):
+def test_measure_labels_name_the_unit_counted_or_the_amount():
+    def target(measure, entity=None):
+        return {"measure": measure, "chronicle": {"entity_name": entity}}
+
+    assert rl.measure_label(target("count", "tax_unit")) == "returns"
+    assert rl.measure_label(target("count", "household")) == "households"
+    assert rl.measure_label(target("count", "person")) == "people"
+    assert rl.measure_label(target("count")) == "count"
+    assert rl.measure_label(target("total", "tax_unit")) == "amount"
+    assert rl.measure_label({"measure": None}) is None
+
+
+def test_georgia_retirement_inputs_fit_closely_but_capital_gains_returns_miss(
+    ga_retirement,
+):
     cal = ga_retirement["calibration"]
     assert cal["state_targets"] == 85
     assert cal["held_out_targets"] == 0
@@ -128,10 +268,46 @@ def test_georgia_retirement_inputs_fit_closely_but_capital_gains_miss(ga_retirem
         "IRA distributions",
         "Taxable Social Security",
     ):
-        assert _group(ga_retirement, label)["worst_abs_error"] <= 0.003
-    assert _group(ga_retirement, "Gross capital gains")[
-        "worst_abs_error"
-    ] == pytest.approx(0.268, abs=0.005)
+        for measure in ("returns", "amount"):
+            group = _group(ga_retirement, f"{label} ({measure})")
+            assert group["worst_abs_error"] <= 0.003
+            assert group["role"] == "key input"
+
+
+def test_capital_gains_returns_and_amount_are_separate_rows(ga_retirement):
+    returns = _group(ga_retirement, "Gross capital gains (returns)")
+    amount = _group(ga_retirement, "Gross capital gains (amount)")
+    assert (returns["measure"], returns["n"]) == ("returns", 1)
+    assert (amount["measure"], amount["n"]) == ("amount", 1)
+    assert returns["worst_abs_error"] == pytest.approx(0.268, abs=0.005)
+    assert amount["worst_abs_error"] == pytest.approx(0.0017, abs=0.0005)
+    labels = [g["label"] for g in ga_retirement["calibration"]["targeted"]]
+    assert "Gross capital gains" not in labels
+    misses = {
+        g["subject"]: g for g in ga_retirement["gaps"] if g["type"] == "target misses"
+    }
+    assert misses["Gross capital gains (returns)"]["measure"] == "returns"
+    assert "Gross capital gains (amount)" not in misses
+    text = rl.to_markdown(ga_retirement)
+    assert "| Gross capital gains (returns) | input (3 hops) | 1 | 27% | 27% |" in text
+    assert "| Gross capital gains (amount) | input (3 hops) | 1 | 0.2% | 0.2% |" in text
+
+
+def test_a_group_takes_the_role_of_its_most_direct_variable():
+    resolved = {
+        "outcomes": {"state_income_tax": "why"},
+        "key_inputs": {"taxable_pension_income": "why"},
+        "readers": ["ga_retirement_exclusion_person"],
+        "moved": {"ga_retirement_exclusion_person": 0, "ga_agi": 2},
+        "inputs": {"ga_retirement_exclusion_person": 0, "age": 1, "capital_gains": 3},
+    }
+    # By name, "ga_agi" or "capital_gains" would come first.
+    assert rl._role(["capital_gains", "taxable_pension_income"], resolved) == (
+        "key input"
+    )
+    assert rl._role(["ga_agi", "state_income_tax"], resolved) == "outcome"
+    assert rl._role(["capital_gains", "ga_agi"], resolved) == "moved (2 hops)"
+    assert rl._role(["capital_gains", "age"], resolved) == "input (1 hop)"
 
 
 def test_age_and_collections_are_flagged_with_the_national_release_coverage(
@@ -159,7 +335,10 @@ def test_gaps_name_an_owner_and_file_a_comparable_under_its_own_state(ga_retirem
     gaps = {(g["type"], g["subject"]): g for g in ga_retirement["gaps"]}
     assert gaps[("uncalibrated input", "age")]["owner"] == rl.OWNER_CALIBRATION
     assert gaps[("untargeted outcome", "state_income_tax")]["state"] == "GA"
-    assert gaps[("target misses", "Gross capital gains")]["value"] > rl.TARGET_MISS
+    assert (
+        gaps[("target misses", "Gross capital gains (returns)")]["value"]
+        > rl.TARGET_MISS
+    )
     co = gaps[
         ("comparable claim off", "CO HB1062 — retirement income deduction expansion")
     ]
@@ -167,6 +346,7 @@ def test_gaps_name_an_owner_and_file_a_comparable_under_its_own_state(ga_retirem
     assert co["evidence"].startswith("https://")
     for gap in ga_retirement["gaps"]:
         assert gap["owner"] and gap["evidence"]
+        assert gap["traced"] is True
 
 
 def test_snap_lookup_records_the_recipient_count_gap(sources):
@@ -177,11 +357,34 @@ def test_snap_lookup_records_the_recipient_count_gap(sources):
     assert recipients and recipients[0]["owner"] == rl.OWNER_SNAP
 
 
+def test_gaps_of_an_untraced_kind_are_marked_and_left_out_of_the_count(
+    sources, ga_retirement
+):
+    renters = rl.lookup("GA", kind="renters_credit", **sources)
+    assert renters["resolved"]["status"] == "fallback"
+    rent = next(g for g in renters["gaps"] if g["subject"] == "rent")
+    assert rent["traced"] is False
+    rows = {
+        r["subject"]: r
+        for r in rl.aggregate_gaps(renters["gaps"] + ga_retirement["gaps"])
+    }
+    # Rent is a gap only for the renter's credit, which GA does not have.
+    assert rows["rent"]["states"] == [] and rows["rent"]["untraced_states"] == ["GA"]
+    # Collections are a gap for the retirement exclusion, which GA has.
+    assert rows["state_income_tax"]["states"] == ["GA"]
+    assert rows["state_income_tax"]["untraced_states"] == []
+    text = rl.gaps_markdown(list(rows.values()), ["GA"])
+    assert (
+        "| uncalibrated input | rent: the credit depends on rent paid | none (+1 untraced) |"
+        in text
+    )
+
+
 def test_aggregation_merges_states_and_reports_the_worst():
     gaps = [
         {
             "type": "target misses",
-            "subject": "Gross capital gains",
+            "subject": "Gross capital gains (returns)",
             "owner": "M",
             "state": "GA",
             "kinds": ["a"],
@@ -191,13 +394,24 @@ def test_aggregation_merges_states_and_reports_the_worst():
         },
         {
             "type": "target misses",
-            "subject": "Gross capital gains",
+            "subject": "Gross capital gains (returns)",
             "owner": "M",
             "state": "NE",
             "kinds": ["b"],
             "detail": "y",
             "evidence": "e",
             "value": 0.36,
+        },
+        {
+            "type": "target misses",
+            "subject": "Gross capital gains (returns)",
+            "owner": "M",
+            "state": "TX",
+            "kinds": ["c"],
+            "traced": False,
+            "detail": "z",
+            "evidence": "e",
+            "value": 0.50,
         },
         {
             "type": "uncalibrated input",
@@ -213,8 +427,103 @@ def test_aggregation_merges_states_and_reports_the_worst():
     assert [r["type"] for r in rows] == ["uncalibrated input", "target misses"]
     misses = rows[1]
     assert misses["states"] == ["GA", "NE"]
+    assert misses["untraced_states"] == ["TX"]
+    # The untraced state's kind and miss set neither the kinds nor the worst.
     assert misses["kinds"] == ["a", "b"]
-    assert misses["summary"] == "worst |error| 36% in NE; 27% to 36% across 2 states"
+    assert misses["summary"] == (
+        "worst abs. error 36% in NE; 27% to 36% across 2 states"
+    )
+
+
+def test_results_record_the_version_of_each_source(ga_retirement):
+    sources = ga_retirement["sources"]
+    assert sources["local_release"] == rl.LOCAL_AREA_RELEASE
+    assert sources["national_release"] == (
+        "microcosm-us-2024-national/populace-us-2024-spm-20260915"
+    )
+    assert sources["dependency_map"]["ref"] == "main"
+    assert sources["dependency_map"]["generated_at"] == "2026-10-15T19:02:32+00:00"
+    assert sources["dependency_map"]["model"]["version"] == "2.2.1"
+    assert sources["scorecard"] == {"ref": "main", "built": "2026-11-26"}
+    line = rl.sources_line(sources)
+    assert (
+        "national release `microcosm-us-2024-national/populace-us-2024-spm-20260915`"
+        in line
+    )
+    assert "generated 2026-10-15 on policyengine-us 2.2.1" in line
+    assert "built 2026-11-26" in line
+    assert line in rl.to_markdown(ga_retirement)
+    assert line in rl.gaps_markdown([], ["GA"], sources)
+
+
+def test_a_commit_ref_is_fetched_from_that_commit(monkeypatch):
+    calls = []
+
+    def fake_fetch(url, cache_name, max_age_hours=24, refresh=False):
+        calls.append((url, cache_name, max_age_hours))
+        return {}
+
+    monkeypatch.setattr(rl, "fetch_json", fake_fetch)
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    rl.load_dependency_map(ref=sha)
+    rl.load_scorecard()
+    assert f"/policyengine-app-v2/{sha}/app/" in calls[0][0]
+    assert calls[0][1] == f"parameterDependencies-{sha}.json"
+    assert calls[0][2] == math.inf  # a commit's file never changes
+    assert "/policyengine-scorecard/main/data/" in calls[1][0]
+    assert calls[1][1:] == ("scorecard-populations.json", 24)
+
+
+def test_the_local_release_is_the_one_new_scores_run_on():
+    # compute_impacts.py imports numpy and the Supabase helpers, so read its
+    # two constants from the source instead of importing it.
+    tree = ast.parse((Path(__file__).parent / "compute_impacts.py").read_text())
+    constants = {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id in ("STATE_DATASETS", "DEFAULT_STATE_DATASET")
+    }
+    source = constants["STATE_DATASETS"][constants["DEFAULT_STATE_DATASET"]]
+    assert rl.LOCAL_AREA_RELEASE == (
+        f"{source['dataset_name']}/{source['dataset_version']}"
+    )
+
+
+def test_paging_stops_on_an_empty_page(monkeypatch, tmp_path):
+    monkeypatch.setattr(rl, "CACHE_DIR", tmp_path)
+    pages = []
+
+    def fake_fetch(url, cache_name, max_age_hours=24, refresh=False):
+        pages.append(url)
+        if len(pages) > 3:
+            raise AssertionError("kept paging past an empty page")
+        first = len(pages) == 1
+        return {
+            "release_id": "r",
+            "targets": [{"name": "t"}] if first else [],
+            "returned": 1 if first else 0,
+            "has_next": True,
+        }
+
+    monkeypatch.setattr(rl, "fetch_json", fake_fetch)
+    data = rl.load_targets("r", refresh=True)
+    assert data["targets"] == [{"name": "t"}]
+    assert len(pages) == 2
+    assert "offset=1" in pages[1]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--all-kinds", "--state", "GA"], ["--state", "GA", "--states", "GA,CO"]],
+)
+def test_state_and_states_go_with_their_own_mode(argv, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        rl.main(argv)
+    assert exit_info.value.code == 2
+    assert "--state" in capsys.readouterr().err
 
 
 def test_markdown_renders_both_views(ga_retirement):
@@ -225,6 +534,17 @@ def test_markdown_renders_both_views(ga_retirement):
     assert "1.32" in text
     gaps = rl.gaps_markdown(rl.aggregate_gaps(ga_retirement["gaps"]), ["GA"])
     assert gaps.startswith("## Baseline gaps across 1 states")
+
+
+def test_table_cells_escape_pipes_and_labels_do_not_repeat_the_unit():
+    assert rl._cell("a | b") == "a \\| b"
+    assert rl._measured_label("Individual income tax returns", "returns") == (
+        "Individual income tax returns"
+    )
+    assert rl._measured_label("Gross capital gains", "returns") == (
+        "Gross capital gains (returns)"
+    )
+    assert rl._measured_label("Resident population", None) == "Resident population"
 
 
 def test_values_format_by_kind():
