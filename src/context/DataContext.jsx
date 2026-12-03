@@ -172,6 +172,7 @@ function mapBillItem(item, reformImpacts) {
   const description = getDescription(item.id) || item.description;
   return {
     id: item.id,
+    legiscanBillId: item.legiscan_bill_id ?? null,
     bill: extractBillNumber(item.id, item.title),
     title: item.title,
     description: description,
