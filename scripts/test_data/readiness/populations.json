@@ -1,157 +1,252 @@
 {
-"rows": [
-{
-"claim_id": "2c00aa7f5501d732d67e",
-"source": "co_fiscal_note",
-"country": "US",
-"name": "CO HB1062 — retirement income deduction expansion",
-"geography": "CO",
-"external_value": -530000000.0,
-"value_kind": "usd",
-"url": "https://leg.colorado.gov/bill_files/111236/download",
-"calibration_relationship": "held_out",
-"reform_framework": "policy_ref",
-"metric": "revenue_change",
-"latest": {
-"value": -701847730.2448559,
-"status_effective": "comparable",
-"dataset": "acs_local",
-"release": "buildo-acs-local",
-"policyengine_variables": []
-},
-"results": [
-{
-"value": -612658460.60705
-}
-]
-},
-{
-"claim_id": "1c794b47fc5dc528a337",
-"source": "fns_snap_rates",
-"country": "US",
-"name": "People eligible for SNAP, Georgia",
-"geography": "GA",
-"external_value": 1534743.0,
-"value_kind": "count",
-"url": "https://www.fns.usda.gov/research/snap/state-participation-rates/2022",
-"calibration_relationship": "held_out",
-"reform_framework": "baseline",
-"metric": "eligible_count",
-"latest": {
-"value": 1311904.7325100824,
-"status_effective": "constructed",
-"release": "spm-20260915",
-"policyengine_variables": [
-"is_snap_eligible",
-"snap",
-"is_snap_excluded_member",
-"is_tanf_non_cash_eligible",
-"takes_up_snap_if_eligible",
-"state_code_str"
-]
-},
-"results": [
-{
-"value": 1311904.7325100824
-}
-]
-},
-{
-"claim_id": "23a4533f823c7b1a1cc5",
-"source": "ga_fiscal_note",
-"country": "US",
-"name": "GA HB1001 — income tax rate cut (5.19% → 4.99%)",
-"geography": "GA",
-"external_value": -680000000.0,
-"value_kind": "usd",
-"url": "https://opb.georgia.gov/document/fiscal-notes-2026/lc-59-0226-ec-revised/download",
-"calibration_relationship": "held_out",
-"reform_framework": "policy_ref",
-"metric": "revenue_change",
-"latest": {
-"value": -697798094.0121136,
-"status_effective": "constructed",
-"dataset": "acs_local",
-"release": "buildo-acs-local",
-"policyengine_variables": []
-},
-"results": [
-{
-"value": -647773374.1825256
-}
-]
-},
-{
-"claim_id": "f5d8c07a7503e0f13d55",
-"source": "pwbm",
-"country": "US",
-"name": "Ending taxation of Social Security benefits",
-"geography": "US",
-"external_value": -60000000000.0,
-"value_kind": "usd",
-"url": "https://budgetmodel.wharton.upenn.edu/p/2025-02-07-eliminating-income-taxes-on-social-security-benefits/",
-"calibration_relationship": "held_out",
-"reform_framework": "policy_ref",
-"metric": "revenue_change",
-"latest": {
-"value": -102370343777.0,
-"status_effective": "constructed",
-"release": "spm-20260915",
-"policyengine_variables": []
-},
-"results": [
-{
-"value": -102121875631.0
-}
-]
-},
-{
-"claim_id": "813dcc8b880813c74c72",
-"source": "pwbm",
-"country": "US",
-"name": "Ending taxation of Social Security benefits",
-"geography": "US",
-"external_value": -116000000000.0,
-"value_kind": "usd",
-"url": "https://budgetmodel.wharton.upenn.edu/p/2025-02-07-eliminating-income-taxes-on-social-security-benefits/",
-"calibration_relationship": "held_out",
-"reform_framework": "policy_ref",
-"metric": "revenue_change",
-"latest": {
-"value": -114313256644.0,
-"status_effective": "constructed",
-"release": "spm-20260915",
-"policyengine_variables": []
-},
-"results": [
-{
-"value": -114046325481.0
-}
-]
-},
-{
-"claim_id": "4c1e51a09563b19229d8",
-"source": "jct",
-"country": "US",
-"name": "jct.tax_expenditures.cy2024.self_employed_pension_contribution_deduction.revenue_loss",
-"geography": "US",
-"external_value": 16600000000.0,
-"value_kind": "usd",
-"url": "",
-"calibration_relationship": "consumed_as_target",
-"reform_framework": "baseline",
-"metric": "tax_expenditure",
-"latest": {
-"value": 206886798.6985014,
-"status_effective": "constructed",
-"release": "spm-20260915",
-"policyengine_variables": []
-},
-"results": [
-{
-"value": 206886798.6985014
-}
-]
-}
-]
+ "built": "2026-11-26",
+ "rows": [
+  {
+   "claim_id": "ae7020f71018aa71e13b",
+   "source": "census",
+   "country": "US",
+   "name": "Georgia SPM child poverty rate",
+   "geography": "GA",
+   "external_value": 0.137,
+   "value_kind": "share",
+   "url": "https://www2.census.gov/programs-surveys/demo/tables/p60/287/spm_opm_state_by_age.xlsx",
+   "calibration_relationship": "held_out",
+   "reform_framework": "baseline",
+   "metric": "poverty_rate",
+   "latest": {
+    "value": 0.1711496062607496,
+    "status_effective": "constructed",
+    "release": "spm-20260915",
+    "policyengine_variables": []
+   },
+   "results": [
+    {
+     "value": 0.15099892503706577
+    }
+   ]
+  },
+  {
+   "claim_id": "bcf36e2dd6a004196b3b",
+   "source": "census",
+   "country": "US",
+   "name": "Georgia SPM poverty rate",
+   "geography": "GA",
+   "external_value": 0.135,
+   "value_kind": "share",
+   "url": "https://www2.census.gov/programs-surveys/demo/tables/p60/287/spm_opm_state.xlsx",
+   "calibration_relationship": "held_out",
+   "reform_framework": "baseline",
+   "metric": "poverty_rate",
+   "latest": {
+    "value": 0.13817961563629774,
+    "status_effective": "constructed",
+    "release": "spm-20260915",
+    "policyengine_variables": []
+   },
+   "results": [
+    {
+     "value": 0.13963149480286996
+    }
+   ]
+  },
+  {
+   "claim_id": "06821ef737e34ea2eb5b",
+   "source": "census_stc",
+   "country": "US",
+   "name": "Individual income tax collections, Georgia",
+   "geography": "GA",
+   "external_value": 16970544000.0,
+   "value_kind": "usd",
+   "url": "https://www.census.gov/programs-surveys/stc.html",
+   "calibration_relationship": "consumed_as_target",
+   "reform_framework": "baseline",
+   "metric": "tax_collections",
+   "latest": {
+    "value": 16948745463.226126,
+    "status_effective": "constructed",
+    "release": "spm-20260915",
+    "policyengine_variables": [
+     "ga_income_tax"
+    ]
+   },
+   "results": [
+    {
+     "value": 16948745463.226126
+    }
+   ]
+  },
+  {
+   "claim_id": "e7ea8f067a7981e0d35d",
+   "source": "census_stc",
+   "country": "US",
+   "name": "Individual income tax collections, Georgia",
+   "geography": "GA",
+   "external_value": 16236377000.0,
+   "value_kind": "usd",
+   "url": "https://www.census.gov/programs-surveys/stc.html",
+   "calibration_relationship": "held_out",
+   "reform_framework": "baseline",
+   "metric": "tax_collections",
+   "latest": {
+    "value": 16948745463.226126,
+    "status_effective": "constructed",
+    "release": "spm-20260915",
+    "policyengine_variables": [
+     "ga_income_tax"
+    ]
+   },
+   "results": [
+    {
+     "value": 16948745463.226126
+    }
+   ]
+  },
+  {
+   "claim_id": "2c00aa7f5501d732d67e",
+   "source": "co_fiscal_note",
+   "country": "US",
+   "name": "CO HB1062 \u2014 retirement income deduction expansion",
+   "geography": "CO",
+   "external_value": -530000000.0,
+   "value_kind": "usd",
+   "url": "https://leg.colorado.gov/bill_files/111236/download",
+   "calibration_relationship": "held_out",
+   "reform_framework": "policy_ref",
+   "metric": "revenue_change",
+   "latest": {
+    "value": -701847730.2448559,
+    "status_effective": "comparable",
+    "dataset": "acs_local",
+    "release": "buildo-acs-local",
+    "policyengine_variables": []
+   },
+   "results": [
+    {
+     "value": -612658460.60705
+    }
+   ]
+  },
+  {
+   "claim_id": "1c794b47fc5dc528a337",
+   "source": "fns_snap_rates",
+   "country": "US",
+   "name": "People eligible for SNAP, Georgia",
+   "geography": "GA",
+   "external_value": 1534743.0,
+   "value_kind": "count",
+   "url": "https://www.fns.usda.gov/research/snap/state-participation-rates/2022",
+   "calibration_relationship": "held_out",
+   "reform_framework": "baseline",
+   "metric": "eligible_count",
+   "latest": {
+    "value": 1311904.7325100824,
+    "status_effective": "constructed",
+    "release": "spm-20260915",
+    "policyengine_variables": [
+     "is_snap_eligible",
+     "snap",
+     "is_snap_excluded_member",
+     "is_tanf_non_cash_eligible",
+     "takes_up_snap_if_eligible",
+     "state_code_str"
+    ]
+   },
+   "results": [
+    {
+     "value": 1311904.7325100824
+    }
+   ]
+  },
+  {
+   "claim_id": "f4f137aa027f76b177a1",
+   "source": "fns_snap_rates",
+   "country": "US",
+   "name": "SNAP participation rate, Georgia",
+   "geography": "GA",
+   "external_value": 0.9217,
+   "value_kind": "share",
+   "url": "https://www.fns.usda.gov/research/snap/state-participation-rates/2022",
+   "calibration_relationship": "consumed_as_target",
+   "reform_framework": "baseline",
+   "metric": "participation_rate",
+   "latest": {
+    "value": 1.0,
+    "status_effective": "constructed",
+    "release": "spm-20260915",
+    "policyengine_variables": [
+     "is_snap_eligible",
+     "snap",
+     "is_snap_excluded_member",
+     "is_tanf_non_cash_eligible",
+     "takes_up_snap_if_eligible",
+     "state_code_str"
+    ]
+   },
+   "results": [
+    {
+     "value": 1.0
+    }
+   ]
+  },
+  {
+   "claim_id": "23a4533f823c7b1a1cc5",
+   "source": "ga_fiscal_note",
+   "country": "US",
+   "name": "GA HB1001 \u2014 income tax rate cut (5.19% \u2192 4.99%)",
+   "geography": "GA",
+   "external_value": -680000000.0,
+   "value_kind": "usd",
+   "url": "https://opb.georgia.gov/document/fiscal-notes-2026/lc-59-0226-ec-revised/download",
+   "calibration_relationship": "held_out",
+   "reform_framework": "policy_ref",
+   "metric": "revenue_change",
+   "latest": {
+    "value": -697798094.0121136,
+    "status_effective": "constructed",
+    "dataset": "acs_local",
+    "release": "buildo-acs-local",
+    "policyengine_variables": []
+   },
+   "results": [
+    {
+     "value": -647773374.1825256
+    }
+   ]
+  },
+  {
+   "claim_id": "38e29938c27e9b529c51",
+   "source": "irs_eitc_participation",
+   "country": "US",
+   "name": "EITC participation rate, Georgia",
+   "geography": "GA",
+   "external_value": 0.821,
+   "value_kind": "share",
+   "url": "https://www.irs.gov/tax-professionals/eitc-central/eitc-participation-rate-by-state",
+   "calibration_relationship": "consumed_as_target",
+   "reform_framework": "baseline",
+   "metric": "participation_rate",
+   "latest": {
+    "value": 0.9429871611847916,
+    "status_effective": "constructed",
+    "release": "spm-20260915",
+    "policyengine_variables": [
+     "eitc",
+     "takes_up_eitc",
+     "would_file_if_eligible_for_refundable_credit",
+     "eitc_eligible",
+     "eitc_maximum",
+     "eitc_phased_in",
+     "eitc_reduction",
+     "eitc_child_count",
+     "is_tax_unit_head",
+     "state_code_str"
+    ]
+   },
+   "results": [
+    {
+     "value": 0.9429871611847916
+    }
+   ]
+  }
+ ]
 }
