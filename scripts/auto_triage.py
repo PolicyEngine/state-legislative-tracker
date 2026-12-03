@@ -31,7 +31,10 @@ were scored: the status refresh (refresh_bill_status.py) moves the link to
 the latest OpenStates version, so a committee substitute or an engrossed
 version is found. A text that changes at the same link is not. The link is
 compared before any text is fetched, and one run fetches at most --limit
-texts (default RETRIAGE_MAX_FETCHES).
+texts (default RETRIAGE_MAX_FETCHES). A text that cannot be read (a PDF over
+the size cap, a page with no bill text, a site that refuses the request) is
+tried on RETRIAGE_FETCH_TRIES runs, then skipped until its link changes, so
+it does not hold a slot on every run.
 """
 
 import os
@@ -81,6 +84,9 @@ _warned = set()
 
 # Bill texts one --retriage-changed run fetches at most (--limit overrides).
 RETRIAGE_MAX_FETCHES = 30
+# Runs that try a new link whose text cannot be read before it is skipped
+# (priority_signals.text_fetch_failed); a later link is tried again.
+RETRIAGE_FETCH_TRIES = 2
 
 PAGE = 1000  # Supabase returns at most 1,000 rows per request
 
@@ -173,7 +179,8 @@ def retriage_candidates(rows, encoded_ids, encoded_rids, state=None):
     """Scored, unencoded bills whose bill_text_url differs from the link
     they were scored on (priority_signals.text_url), highest priority first.
     Bills scored before the link was recorded (v1 scores) have no text_url
-    and are left alone."""
+    and are left alone, and so is a link whose text could not be read on
+    RETRIAGE_FETCH_TRIES runs."""
     out = []
     for bill in rows:
         if state and bill["state"] != state:
@@ -181,6 +188,8 @@ def retriage_candidates(rows, encoded_ids, encoded_rids, state=None):
         signals = stored_signals(bill)
         url = bill.get("bill_text_url")
         if "text_url" not in signals or not url or url == signals["text_url"]:
+            continue
+        if fetch_tries(signals, url) >= RETRIAGE_FETCH_TRIES:
             continue
         if is_encoded(bill, encoded_ids, encoded_rids):
             continue
@@ -190,12 +199,20 @@ def retriage_candidates(rows, encoded_ids, encoded_rids, state=None):
     )
 
 
+def fetch_tries(signals: dict, url: str) -> int:
+    """Runs that failed to read the text at url (0 for a link not yet tried)."""
+    failed = signals.get("text_fetch_failed")
+    if isinstance(failed, dict) and failed.get("url") == url:
+        return int(failed.get("tries") or 0)
+    return 0
+
+
 def fetch_changed_bills(supabase, max_fetches=RETRIAGE_MAX_FETCHES, state=None, session=None):
-    """Bills with a new text version since triage: (changed, moved).
+    """Bills with a new text version since triage: (changed, moved, failed).
     changed is [(bill, text)] whose text differs from the text they were
-    scored on; moved is the bills whose new link holds the same text. Links
-    are compared first, and at most max_fetches texts are fetched; a fetch
-    that fails is tried again on the next run."""
+    scored on; moved is the bills whose new link holds the same text; failed
+    is the bills whose new text could not be read (record_fetch_failure).
+    Links are compared first, and at most max_fetches texts are fetched."""
     rows = select_bills(
         supabase,
         lambda cols: supabase.table("processed_bills")
@@ -210,25 +227,42 @@ def fetch_changed_bills(supabase, max_fetches=RETRIAGE_MAX_FETCHES, state=None, 
     candidates = retriage_candidates(rows, encoded_ids, encoded_rids, state)
     if len(candidates) > max_fetches:
         print(f"{len(candidates)} bills have a new text link; reading the first {max_fetches}")
-    changed, moved = [], []
+    changed, moved, failed = [], [], []
     for bill in candidates[:max_fetches]:
         text = fetch_bill_text(bill["bill_text_url"], session=session)
         if text is None:
+            failed.append(bill)
             continue
         if text["sha256"] == bill.get("bill_text_sha256"):
             moved.append(bill)
         else:
             changed.append((bill, text))
-    return changed, moved
+    return changed, moved, failed
+
+
+def _save_signals(supabase, bill, signals):
+    supabase.table("processed_bills").update({"priority_signals": signals}).eq(
+        "bill_id", bill["bill_id"]
+    ).execute()
 
 
 def record_text_url(supabase, bill):
     """Point a bill's priority_signals.text_url at its current link without
     rescoring it (the new link holds the text it was scored on)."""
     signals = {**stored_signals(bill), "text_url": bill["bill_text_url"]}
-    supabase.table("processed_bills").update({"priority_signals": signals}).eq(
-        "bill_id", bill["bill_id"]
-    ).execute()
+    signals.pop("text_fetch_failed", None)
+    _save_signals(supabase, bill, signals)
+
+
+def record_fetch_failure(supabase, bill):
+    """Count a failed read of the bill's current link in
+    priority_signals.text_fetch_failed. text_url still names the link the
+    score was made on; after RETRIAGE_FETCH_TRIES failures the bill leaves
+    the re-triage list until its link changes."""
+    signals = stored_signals(bill)
+    url = bill["bill_text_url"]
+    tries = fetch_tries(signals, url) + 1
+    _save_signals(supabase, bill, {**signals, "text_fetch_failed": {"url": url, "tries": tries}})
 
 
 def score_bills(
@@ -481,7 +515,7 @@ def main():
     )
     texts = {}
     if args.retriage_changed:
-        changed, moved = fetch_changed_bills(
+        changed, moved, failed = fetch_changed_bills(
             supabase, max_fetches=args.limit or RETRIAGE_MAX_FETCHES, state=state
         )
         bills = [bill for bill, _ in changed]
@@ -492,6 +526,14 @@ def main():
             if not (args.dry_run or args.propose):
                 for bill in moved:
                     record_text_url(supabase, bill)
+        if failed:
+            print(
+                f"{len(failed)} new texts could not be read; each link is tried on "
+                f"{RETRIAGE_FETCH_TRIES} runs, then skipped until it changes"
+            )
+            if not (args.dry_run or args.propose):
+                for bill in failed:
+                    record_fetch_failure(supabase, bill)
     else:
         bills = fetch_unscored_bills(supabase, limit=args.limit, state=state)
         print(f"Found {len(bills)} unscored bills")

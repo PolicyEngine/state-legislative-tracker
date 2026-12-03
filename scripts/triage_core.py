@@ -77,7 +77,8 @@ def triage_version() -> str:
 # The bands triage sorts bills into, set from the 2026 backtest
 # (scripts/triage_backtest.py, 2 December 2026): 80+ flagged about 7% of
 # scored bills, one in five of them analyzed in 2026; 60-79 with priority 50+
-# brings recall of the analyzed bills to about 72%.
+# brings recall of the analyzed bills to about 65%, with the stage held at
+# "Introduced" as at triage time (72% with each bill's end-of-session stage).
 AUTO_ENCODE_MIN_MODELABILITY = 80   # /encode-bill runs headless (p452)
 REVIEW_MIN_MODELABILITY = 60        # a person decides
 REVIEW_MIN_PRIORITY = 50
@@ -369,10 +370,17 @@ def _decode(data: bytes, encoding: str | None) -> str:
         return data.decode(encoding or "latin-1", errors="replace")
 
 
-# A bill's text has an enacting clause ("Be it enacted", "do enact") or a
-# first section. A legislature's bill page (the import's fallback link when
-# OpenStates lists no version) has neither, only navigation and a title.
-_BILL_TEXT_MARKERS = re.compile(r"\benact|\b(?:section|sec\.)\s*1\b|§\s*1\b", re.I)
+# A bill's text has an enacting clause or a first section. The clause takes
+# a few forms: "Be it enacted by ...", "... do enact as follows:" (CA, NY,
+# WI), "... hereby enacts as follows:" (PA), "... enact:" (MI). A
+# legislature's bill page (the import's fallback link when OpenStates lists
+# no version) has neither, only navigation and a title; a bare "enact" is not
+# enough, since such a page can have a menu item like "Enacted Legislation".
+_BILL_TEXT_MARKERS = re.compile(
+    r"\bbe\s+it\s+enacted\b|\bdo(?:es)?\s+enact\b|\bhereby\s+enacts?\b|\benacts?\s*:"
+    r"|\b(?:section|sec\.)\s*1\b|§\s*1\b",
+    re.I,
+)
 
 
 def fetch_bill_text(url: str | None, session=None, timeout: int = 30) -> dict | None:

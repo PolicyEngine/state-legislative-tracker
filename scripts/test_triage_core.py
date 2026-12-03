@@ -288,6 +288,24 @@ def test_a_bill_page_without_bill_text_is_not_saved_as_text():
     assert tc.fetch_bill_text("https://legis.ga.gov/bill/12", session=Session(Resp(page, "text/html"))) is None
     enacted = page.replace("Status:", "BE IT ENACTED BY THE GENERAL ASSEMBLY OF GEORGIA: Status:")
     assert tc.fetch_bill_text("https://x", session=Session(Resp(enacted, "text/html"))) is not None
+    # A menu item such as "Enacted Legislation" is not an enacting clause.
+    menu = page.replace("<nav>", "<nav>Enacted Legislation Vetoed Bills ")
+    assert tc.fetch_bill_text("https://legis.ga.gov/bill/12", session=Session(Resp(menu, "text/html"))) is None
+
+
+@pytest.mark.parametrize("clause", [
+    "Be it enacted by the General Assembly of the Commonwealth of Kentucky:",
+    "The people of the State of California do enact as follows:",
+    "The People of the State of New York, represented in Senate and Assembly, do enact as follows:",
+    "The General Assembly of the Commonwealth of Pennsylvania hereby enacts as follows:",
+    "The People of the State of Michigan enact:",
+    "SECTION 1. Section 48-7-20 is amended.",
+    "Sec. 1. The rate is reduced.",
+    "§ 1. Section 606 of the tax law is amended.",
+])
+def test_enacting_clauses_and_first_sections_mark_bill_text(clause):
+    body = "<p>" + clause + " " + "The rate is reduced to four percent. " * 10 + "</p>"
+    assert tc.fetch_bill_text("https://x", session=Session(Resp(body, "text/html"))) is not None
 
 
 def test_downloads_stop_at_the_size_cap(monkeypatch):
