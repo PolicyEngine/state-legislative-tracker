@@ -7,6 +7,7 @@ fallback before migration 009. No network. Run with:
 
 import sys
 import types
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,10 @@ import openstates_monitor as om  # noqa: E402
 BILL = {
     "id": "ocd-bill/7f1c-2027-ga-hb12",
     "session": "2027_28",
-    "jurisdiction": {"id": "ocd-jurisdiction/country:us/state:ga/government", "name": "Georgia"},
+    "jurisdiction": {
+        "id": "ocd-jurisdiction/country:us/state:ga/government",
+        "name": "Georgia",
+    },
     "identifier": "HB 12",
     "title": "Income tax; retirement income exclusion; increase",
     "abstracts": [{"abstract": "Raises the retirement income exclusion to $100,000."}],
@@ -34,23 +38,53 @@ BILL = {
             "primary": False,
             "classification": "cosponsor",
             "entity_type": "person",
-            "person": {"name": "Cosponsor Name", "party": "Democratic", "current_role": {"district": "41", "org_classification": "lower"}},
+            "person": {
+                "name": "Cosponsor Name",
+                "party": "Democratic",
+                "current_role": {"district": "41", "org_classification": "lower"},
+            },
         },
         {
             "name": "Primary Name",
             "primary": True,
             "classification": "primary",
             "entity_type": "person",
-            "person": {"name": "Primary Name", "party": "Republican", "current_role": {"district": "7", "org_classification": "lower"}},
+            "person": {
+                "name": "Primary Name",
+                "party": "Republican",
+                "current_role": {"district": "7", "org_classification": "lower"},
+            },
         },
-        {"name": "Ways and Means", "primary": False, "classification": "cosponsor", "entity_type": "organization", "person": None},
+        {
+            "name": "Ways and Means",
+            "primary": False,
+            "classification": "cosponsor",
+            "entity_type": "organization",
+            "person": None,
+        },
     ],
     "versions": [
-        {"note": "As Introduced", "date": "2027-01-12", "links": [{"url": "https://example.gov/hb12-intro.pdf", "media_type": "application/pdf"}]},
-        {"note": "LC 1 2345S", "date": "2027-02-02", "links": [
-            {"url": "https://example.gov/hb12-sub.html", "media_type": "text/html"},
-            {"url": "https://example.gov/hb12-sub.pdf", "media_type": "application/pdf"},
-        ]},
+        {
+            "note": "As Introduced",
+            "date": "2027-01-12",
+            "links": [
+                {
+                    "url": "https://example.gov/hb12-intro.pdf",
+                    "media_type": "application/pdf",
+                }
+            ],
+        },
+        {
+            "note": "LC 1 2345S",
+            "date": "2027-02-02",
+            "links": [
+                {"url": "https://example.gov/hb12-sub.html", "media_type": "text/html"},
+                {
+                    "url": "https://example.gov/hb12-sub.pdf",
+                    "media_type": "application/pdf",
+                },
+            ],
+        },
     ],
     "sources": [{"url": "https://example.gov/hb12"}],
 }
@@ -59,11 +93,26 @@ JURISDICTIONS = [
     {
         "name": "Georgia",
         "legislative_sessions": [
-            {"identifier": "2025_26", "name": "2025-2026 Regular Session", "classification": "primary", "start_date": "2025-01-13", "end_date": "2026-04-04"},
-            {"identifier": "2027_28", "name": "2027-2028 Regular Session", "classification": "primary", "start_date": "2027-01-11", "end_date": None},
+            {
+                "identifier": "2025_26",
+                "name": "2025-2026 Regular Session",
+                "classification": "primary",
+                "start_date": "2025-01-13",
+                "end_date": "2026-04-04",
+            },
+            {
+                "identifier": "2027_28",
+                "name": "2027-2028 Regular Session",
+                "classification": "primary",
+                "start_date": "2027-01-11",
+                "end_date": None,
+            },
         ],
     },
-    {"name": "Puerto Rico", "legislative_sessions": [{"identifier": "2025-2028", "name": "x"}]},
+    {
+        "name": "Puerto Rico",
+        "legislative_sessions": [{"identifier": "2025-2028", "name": "x"}],
+    },
 ]
 
 
@@ -76,10 +125,19 @@ def test_normalize_reads_sponsors_text_link_and_session():
     assert bill["introduced_date"] == "2027-01-12"
     # Primary sponsors first, with party and district from the person record;
     # a committee sponsor has neither.
-    assert [s["name"] for s in bill["sponsors"]] == ["Primary Name", "Cosponsor Name", "Ways and Means"]
+    assert [s["name"] for s in bill["sponsors"]] == [
+        "Primary Name",
+        "Cosponsor Name",
+        "Ways and Means",
+    ]
     assert bill["sponsors"][0] == {
-        "name": "Primary Name", "primary": True, "classification": "primary",
-        "entity_type": "person", "party": "Republican", "district": "7", "chamber": "lower",
+        "name": "Primary Name",
+        "primary": True,
+        "classification": "primary",
+        "entity_type": "person",
+        "party": "Republican",
+        "district": "7",
+        "chamber": "lower",
     }
     assert bill["sponsors"][2]["party"] is None
     # The latest version's PDF, not the introduced one and not the HTML.
@@ -106,7 +164,7 @@ def test_sessions_by_state_skips_non_states():
 
 
 @pytest.mark.parametrize(
-    "title, expected",
+    ("title", "expected"),
     [
         ("Income tax; retirement income exclusion; increase", True),
         ("Homestead property tax credit; increase the maximum credit", True),
@@ -119,19 +177,75 @@ def test_sessions_by_state_skips_non_states():
         ("Film tax credit; extend", False),
         ("Sales and use tax; exempt groceries", False),
         ("Surcharge on hotel stays", False),
-        ("Modifies the senior citizens property tax relief \"circuit breaker\" credit", True),
+        (
+            'Modifies the senior citizens property tax relief "circuit breaker" credit',
+            True,
+        ),
         ("Authorizes a personal property tax credit for disabled veterans", False),
         ("Authorizes a real property tax credit for disabled veterans", False),
         ("An Act Increasing And Expanding The Property Tax Credit", True),
+        # Income tax bills that name a property tax: New York's real property
+        # tax credit (Tax Law 606(e)) is an income tax credit.
+        (
+            "Relates to the real property tax credit for qualified taxpayers "
+            "under section 606 of the tax law",
+            True,
+        ),
+        (
+            "Increases the real property tax credit (circuit breaker) under the "
+            "personal income tax",
+            True,
+        ),
+        (
+            "Income tax; child tax credit; increase; exempts certain personal "
+            "property tax",
+            True,
+        ),
+        ("Homeowners' property tax credit; personal income tax; eligibility", True),
+        # Overtime: income tax exclusions pass, labor law bills do not.
+        ("Requires overtime compensation for agricultural workers", False),
+        ("Overtime pay for nurses; prohibits mandatory overtime", False),
+        ("Exempts overtime pay from state taxation", True),
+        ("Qualified overtime compensation deduction", True),
+        ("Overtime compensation; income tax; subtraction", True),
+        ("No tax on overtime act", True),
+        # The exclusions still apply to the broad "income tax credit".
+        ("Income tax credit for film production", False),
     ],
 )
 def test_relevance(title, expected):
     assert om.is_relevant_bill({"title": title}) is expected
 
 
+def test_missouri_local_property_tax_credits_stay_out():
+    # The bills the never-relevant rule was written for: credits against a
+    # vehicle's or a home's local property tax, with no income tax in the text.
+    vehicle = {
+        "title": "Authorizes a personal property tax credit for disabled veterans",
+        "abstracts": [
+            {
+                "abstract": "This act authorizes a credit against the personal "
+                "property tax owed on one motor vehicle by a veteran with a "
+                "service-connected disability, based on its assessed value."
+            }
+        ],
+    }
+    home = {
+        "title": "Creates a real property tax credit for senior citizens",
+        "abstracts": [
+            {
+                "abstract": "The credit equals the increase in the assessed value "
+                "of the homestead since the year the owner turned 62."
+            }
+        ],
+    }
+    assert om.is_relevant_bill(vehicle) is False
+    assert om.is_relevant_bill(home) is False
+
+
 class _Response:
-    def __init__(self, payload):
-        self.status_code = 200
+    def __init__(self, payload, status_code=200):
+        self.status_code = status_code
         self._payload = payload
 
     def raise_for_status(self):
@@ -141,49 +255,157 @@ class _Response:
         return self._payload
 
 
-def test_search_sends_includes_and_since(monkeypatch):
-    seen = []
+class _NothingProcessed:
+    def __len__(self):
+        return 0
+
+    def contains(self, bill):
+        return False
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    sleeps = []
     monkeypatch.setattr(om, "OPENSTATES_API_KEY", "test")
+    monkeypatch.setattr(om.time, "sleep", sleeps.append)
+    monkeypatch.setattr(om, "get_processed_bills", lambda supabase: _NothingProcessed())
+    return sleeps
+
+
+def _serve_pages(monkeypatch, max_page):
+    """Fake OpenStates /bills: ``max_page(query)`` pages for each query. Returns
+    a Counter of the pages read per query."""
+    pages = Counter()
+
+    def get(url, headers, params, timeout):
+        pages[params["q"]] += 1
+        pagination = {"max_page": max_page(params["q"])}
+        return _Response({"results": [BILL], "pagination": pagination})
+
+    monkeypatch.setattr(om.requests, "get", get)
+    return pages
+
+
+def test_search_sends_includes_and_since(monkeypatch, no_sleep):
+    seen = []
     monkeypatch.setattr(om, "BUDGET", om.RequestBudget(10))
-    monkeypatch.setattr(om.time, "sleep", lambda s: None)
 
     def get(url, headers, params, timeout):
         seen.append(dict(params))
         return _Response({"results": [BILL], "pagination": {"max_page": 1}})
 
     monkeypatch.setattr(om.requests, "get", get)
-    results = om.search_bills_openstates("retirement income", since="2026-11-01")
+    results, stop = om.search_bills_openstates("retirement income", since="2026-11-01")
     assert results == [BILL]
+    assert stop is None
     assert seen[0]["created_since"] == "2026-11-01"
     assert seen[0]["include"] == ["sponsorships", "abstracts", "versions", "sources"]
     assert om.BUDGET.used == 1
 
 
-def test_budget_stops_pages_and_skips_later_queries(monkeypatch):
-    monkeypatch.setattr(om, "OPENSTATES_API_KEY", "test")
+def test_budget_stops_pages_and_skips_later_queries(monkeypatch, no_sleep):
     monkeypatch.setattr(om, "BUDGET", om.RequestBudget(2))
-    monkeypatch.setattr(om.time, "sleep", lambda s: None)
-    monkeypatch.setattr(
-        om.requests, "get",
-        lambda url, headers, params, timeout: _Response({"results": [BILL], "pagination": {"max_page": 5}}),
-    )
+    _serve_pages(monkeypatch, lambda q: 5)
     # Two of five pages, then the budget stops the search without an error.
-    assert len(om.search_bills_openstates("income tax rate")) == 2
+    results, stop = om.search_bills_openstates("income tax rate")
+    assert len(results) == 2
+    assert stop == "budget"
     assert om.BUDGET.exhausted()
     with pytest.raises(om.BudgetExhausted):
         om.openstates_request("/bills")
 
-    class Processed:
-        def __len__(self):
-            return 0
-
-        def contains(self, bill):
-            return False
-
-    monkeypatch.setattr(om, "get_processed_bills", lambda supabase: Processed())
     new_bills, stats = om.run_search_scan(None, None, ["flat tax", "tax bracket"], True)
     assert new_bills == []
     assert stats["skipped_queries"] == ["flat tax", "tax bracket"]
+
+
+def test_page_share_reaches_every_query_at_peak_load(monkeypatch, no_sleep):
+    # January: every query has 10 pages of new bills, and the day-3 cap is
+    # 120 with one request spent on the sessions. Each query reads its share;
+    # none is skipped, including "SNAP benefits" and the queries at the end.
+    budget = om.RequestBudget(120)
+    budget.used = 1
+    monkeypatch.setattr(om, "BUDGET", budget)
+    pages = _serve_pages(monkeypatch, lambda q: 10)
+    _, stats = om.run_search_scan(None, None, om.SEARCH_QUERIES, True)
+    assert set(pages) == set(om.SEARCH_QUERIES)
+    assert min(pages.values()) == 119 // len(om.SEARCH_QUERIES)
+    assert budget.used == 120
+    assert stats["skipped_queries"] == []
+    assert stats["partial_queries"] == []
+    assert stats["capped_queries"] == om.SEARCH_QUERIES
+
+
+def test_page_share_passes_unread_pages_to_later_queries(monkeypatch, no_sleep):
+    monkeypatch.setattr(om, "BUDGET", om.RequestBudget(9))
+    pages = _serve_pages(monkeypatch, lambda q: 1 if q == "a" else 10)
+    _, stats = om.run_search_scan(None, None, ["a", "b", "c"], True)
+    # "a" has one page of its three; "b" and "c" split the other eight.
+    assert pages == {"a": 1, "b": 4, "c": 4}
+    assert stats["capped_queries"] == ["b", "c"]
+
+
+def test_snap_query_runs_early():
+    # The only SNAP query; "EITC" repeats "earned income tax credit".
+    assert om.SEARCH_QUERIES.index("SNAP benefits") < len(om.SEARCH_QUERIES) // 2
+
+
+def test_retries_spend_the_budget(monkeypatch):
+    calls = []
+    monkeypatch.setattr(om, "OPENSTATES_API_KEY", "test")
+    monkeypatch.setattr(om.time, "sleep", lambda s: None)
+    statuses = iter([429, 503, 200])
+
+    def get(url, headers, params, timeout):
+        calls.append(url)
+        return _Response({"results": []}, status_code=next(statuses))
+
+    monkeypatch.setattr(om.requests, "get", get)
+    monkeypatch.setattr(om, "BUDGET", om.RequestBudget(10))
+    om.openstates_request("/bills")
+    assert len(calls) == 3
+    assert om.BUDGET.used == 3
+
+    # A retry the budget cannot pay for is not sent.
+    calls.clear()
+    monkeypatch.setattr(
+        om.requests,
+        "get",
+        lambda url, headers, params, timeout: calls.append(url) or _Response({}, 429),
+    )
+    monkeypatch.setattr(om, "BUDGET", om.RequestBudget(2))
+    with pytest.raises(om.BudgetExhausted):
+        om.openstates_request("/bills")
+    assert len(calls) == 2
+
+
+def test_budget_used_by_retries_marks_the_query_partial(monkeypatch, no_sleep):
+    statuses = iter([429, 200])
+
+    def get(url, headers, params, timeout):
+        return _Response(
+            {"results": [BILL], "pagination": {"max_page": 5}},
+            status_code=next(statuses),
+        )
+
+    monkeypatch.setattr(om.requests, "get", get)
+    monkeypatch.setattr(om, "BUDGET", om.RequestBudget(2))
+    _, stats = om.run_search_scan(None, None, ["income tax rate"], True)
+    assert stats["partial_queries"] == ["income tax rate"]
+    assert stats["skipped_queries"] == []
+
+
+def test_states_loop_stops_when_the_budget_is_used(monkeypatch, no_sleep):
+    monkeypatch.setattr(om, "BUDGET", om.RequestBudget(2))
+    pages = _serve_pages(monkeypatch, lambda q: 1)
+    _, stats = om.run_search_scan(
+        None, ["GA", "NY", "CT"], ["flat tax", "tax bracket"], True
+    )
+    # GA and NY use the budget; CT is not searched and nothing sleeps after.
+    assert pages == {"flat tax": 2}
+    assert stats["partial_queries"] == ["flat tax"]
+    assert stats["skipped_queries"] == ["tax bracket"]
+    assert no_sleep == [6]
 
 
 class _FakeTable:
@@ -198,7 +420,10 @@ class _FakeTable:
 
     def execute(self):
         if self.missing_columns and any(c in self._pending for c in om.INTAKE_COLUMNS):
-            raise Exception("{'code': 'PGRST204', 'message': \"Could not find the 'sponsors' column\"}")
+            raise Exception(
+                "{'code': 'PGRST204', 'message': "
+                "\"Could not find the 'sponsors' column\"}"
+            )
         self.saved.append(self._pending)
 
 
@@ -256,9 +481,18 @@ def test_sessions_page_through_jurisdictions(monkeypatch):
 
     def request(endpoint, params=None, max_retries=3):
         pages.append(params["page"])
-        rows = JURISDICTIONS[:1] if params["page"] == 1 else [
-            {"name": "Ohio", "legislative_sessions": [{"identifier": "136", "start_date": "2025-01-06"}]}
-        ]
+        rows = (
+            JURISDICTIONS[:1]
+            if params["page"] == 1
+            else [
+                {
+                    "name": "Ohio",
+                    "legislative_sessions": [
+                        {"identifier": "136", "start_date": "2025-01-06"}
+                    ],
+                }
+            ]
+        )
         return {"results": rows, "pagination": {"max_page": 2}}
 
     monkeypatch.setattr(om, "openstates_request", request)
@@ -266,3 +500,9 @@ def test_sessions_page_through_jurisdictions(monkeypatch):
     assert pages == [1, 2]
     assert set(sessions) == {"GA", "OH"}
 
+
+def test_sessions_read_failure_leaves_sessions_empty(monkeypatch):
+    monkeypatch.setattr(om, "OPENSTATES_API_KEY", "test")
+    monkeypatch.setattr(om, "BUDGET", om.RequestBudget(0))
+    # No budget: the scan goes on without session dates.
+    assert om.fetch_sessions() == {}
