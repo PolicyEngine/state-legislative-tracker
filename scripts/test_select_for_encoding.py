@@ -27,6 +27,7 @@ def bill(bill_id, state="GA", number=None, session="2027_28", score=85, priority
         "session_name": session,
         "confidence_score": score,
         "priority_score": priority,
+        "triage_version": "v2-2026-12",
         **extra,
     }
 
@@ -44,6 +45,8 @@ def test_picks_highest_priority_first_up_to_the_cap():
     "row, reason",
     [
         (bill(1, state="US"), "federal"),
+        (bill(1, session="2025_26"), "session before 2027"),
+        (bill(1, triage_version=None), "not scored by triage v2"),
         (bill(1, score=79, priority=90), "below the band"),
         (bill(1, auto_encode_status="pr_opened"), "already pr_opened"),
         (bill(1, auto_encode_status="structural"), "already structural"),
@@ -159,3 +162,15 @@ def test_record_outcome(tmp_path, outcome, status):
     assert update["auto_encode_run_url"] == "https://run"
     if outcome and outcome.get("pr_url"):
         assert update["auto_encode_pr_url"] == outcome["pr_url"]
+
+
+def test_a_manual_run_on_one_bill_skips_the_session_and_version_checks():
+    old = bill(1, session="2025_26", triage_version=None)
+    assert sel.why_skipped(old, set(), set(), set(), NOW, strict=False) is None
+    assert sel.pick([old], set(), set(), set(), NOW, 3, strict=False) == [old]
+
+
+def test_zero_padded_bill_numbers_count_as_encoded():
+    padded = bill(1, number="SB00078", session="2027_28")
+    assert sel.why_skipped(padded, set(), {"ga-sb78-2027"}, set(), NOW) == "already encoded"
+

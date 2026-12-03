@@ -2,11 +2,14 @@
 """Pick the bills a headless /encode-bill run encodes today (p452), and
 record what each run did.
 
-A bill qualifies when triage put it in the encode-automatically band
-(triage_core.triage_band: modelability 80+), it is a state bill (federal
-bills are too large for the runner), it has no research row, no open review
-PR, and it has not failed AUTO_ENCODE_MAX_ATTEMPTS times or within the last
-AUTO_ENCODE_RETRY_DAYS. Bills that qualify go highest priority first, up to
+A bill qualifies when triage v2 put it in the encode-automatically band
+(triage_core.triage_band: modelability 80+), its session starts in
+AUTO_ENCODE_MIN_SESSION_YEAR or later (2027: the older sessions' backlog is
+not encoded automatically), it is a state bill (federal bills are too large
+for the runner), it has no research row, no open review PR, and it has not
+failed AUTO_ENCODE_MAX_ATTEMPTS times or within the last
+AUTO_ENCODE_RETRY_DAYS. A manual run on one named bill (--bill) skips the
+session and triage-version checks. Bills that qualify go highest priority first, up to
 the daily cap.
 
 Usage:
@@ -32,9 +35,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from bill_identity import is_encoded, research_id  # noqa: E402
+from bill_identity import is_encoded, research_id, session_start_year  # noqa: E402
 from triage_core import AUTO_ENCODE_MIN_MODELABILITY, triage_band  # noqa: E402
 
+MIN_SESSION_YEAR = int(os.environ.get("AUTO_ENCODE_MIN_SESSION_YEAR", "2027"))
 MAX_ATTEMPTS = int(os.environ.get("AUTO_ENCODE_MAX_ATTEMPTS", "2"))
 RETRY_DAYS = int(os.environ.get("AUTO_ENCODE_RETRY_DAYS", "7"))
 # Outcomes after which a bill is never picked again: a PR exists, or the
@@ -42,8 +46,8 @@ RETRY_DAYS = int(os.environ.get("AUTO_ENCODE_RETRY_DAYS", "7"))
 FINAL_OUTCOMES = {"pr_opened", "structural", "not_modelable"}
 BASE_COLUMNS = "bill_id, state, bill_number, session_name, title, confidence_score"
 COLUMNS = (
-    BASE_COLUMNS + ", priority_score, introduced_date, auto_encode_status, "
-    "auto_encode_attempts, auto_encode_attempted_at"
+    BASE_COLUMNS + ", priority_score, triage_version, introduced_date, "
+    "auto_encode_status, auto_encode_attempts, auto_encode_attempted_at"
 )
 PAGE = 1000
 
@@ -110,10 +114,18 @@ def _parse_time(value):
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 
-def why_skipped(bill, encoded_ids, encoded_rids, branches, now) -> str | None:
-    """None when the bill should be encoded, else the reason it isn't."""
+def why_skipped(bill, encoded_ids, encoded_rids, branches, now, strict=True) -> str | None:
+    """None when the bill should be encoded, else the reason it isn't.
+    strict=False (a manual run on one named bill) skips the session and
+    triage-version checks."""
     if bill.get("state") == "US":
         return "federal"
+    if strict:
+        year = session_start_year(bill.get("session_name"), bill["state"])
+        if year is None or year < MIN_SESSION_YEAR:
+            return f"session before {MIN_SESSION_YEAR}"
+        if not bill.get("triage_version"):
+            return "not scored by triage v2"
     if triage_band(bill["confidence_score"], bill.get("priority_score")) != "auto_encode":
         return "below the band"
     if is_encoded(bill, encoded_ids, encoded_rids):
@@ -133,9 +145,11 @@ def why_skipped(bill, encoded_ids, encoded_rids, branches, now) -> str | None:
     return None
 
 
-def pick(rows, encoded_ids, encoded_rids, branches, now, cap):
+def pick(rows, encoded_ids, encoded_rids, branches, now, cap, strict=True):
     picked = [
-        b for b in rows if why_skipped(b, encoded_ids, encoded_rids, branches, now) is None
+        b
+        for b in rows
+        if why_skipped(b, encoded_ids, encoded_rids, branches, now, strict) is None
     ]
     picked.sort(
         key=lambda b: (
@@ -219,12 +233,13 @@ def main():
             if b["state"] == state.upper()
             and b["bill_number"].replace(" ", "").upper() == number.replace(" ", "").upper()
         ]
-    picked = pick(rows, encoded_ids, encoded_rids, branches, now, args.cap)
+    strict = not args.bill
+    picked = pick(rows, encoded_ids, encoded_rids, branches, now, args.cap, strict)
     entries = [matrix_entry(b) for b in picked]
 
     reasons = {}
     for b in rows:
-        reason = why_skipped(b, encoded_ids, encoded_rids, branches, now)
+        reason = why_skipped(b, encoded_ids, encoded_rids, branches, now, strict)
         if reason:
             reasons[reason] = reasons.get(reason, 0) + 1
     print(f"{len(rows)} bills at modelability {AUTO_ENCODE_MIN_MODELABILITY}+; picked {len(entries)} (cap {args.cap})")
