@@ -833,3 +833,15 @@ def test_write_falls_back_before_migration_010(capsys):
     db = DB()
     assert ce.write(db, "ga-hb12-2027", [{"source": "x"}], None) is True
     assert db.log[0][2] == {"id": "ga-hb12-2027", "comparisons": [{"source": "x"}]}
+
+
+def test_calibration_note_flags_paths_the_trace_does_not_record():
+    unrecorded = [{"path": "gov.contrib.states.ct.refundable_ctc.in_effect"}]
+    note = ce.calibration_note({"resolved": {"status": "not resolved", "unrecorded": unrecorded}})
+    assert note.startswith("Calibration check: not resolved.")
+    assert "`gov.contrib.states.ct.refundable_ctc.in_effect`" in note
+    assert "not a finding of no gaps" in note
+    partly = ce.calibration_note({"resolved": {"status": "partly traced", "unrecorded": unrecorded}})
+    assert partly.startswith("Calibration check: partly traced.")
+    assert ce.calibration_note({"resolved": {"status": "traced", "unrecorded": []}}) == ""
+    assert ce.calibration_note(None) == ""

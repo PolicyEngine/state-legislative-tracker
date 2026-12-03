@@ -261,6 +261,28 @@ def calibration_check(state: str, reform_params: dict, *, loaders=None) -> dict:
     )
 
 
+def calibration_note(check: dict | None) -> str:
+    """A line for the review PR when the readiness lookup could not trace
+    every reform path, so the reviewer doesn't read an empty calibration
+    check as "no gaps". Empty when it traced them all (or didn't run)."""
+    resolved = (check or {}).get("resolved") or {}
+    status = resolved.get("status")
+    if status not in ("not resolved", "partly traced"):
+        return ""
+    paths = ", ".join(f"`{r['path']}`" for r in resolved.get("unrecorded", []))
+    if status == "not resolved":
+        return (
+            f"Calibration check: not resolved. The dependency trace records none of "
+            f"this reform's paths ({paths}), so the check reports no targets and no "
+            "gaps. That is not a finding of no gaps: check the paths, then run "
+            "`scripts/readiness_lookup.py` for the bill's kind."
+        )
+    return (
+        f"Calibration check: partly traced. The dependency trace does not record "
+        f"{paths}, so their inputs are not in the check."
+    )
+
+
 def _money(value) -> str:
     if value is None:
         return "—"
@@ -410,6 +432,9 @@ def main(argv=None) -> int:
     claims = (check or {}).get("scorecard", {}).get("nearest", [])
     rows = comparisons(bill, claims)
     table = markdown(rows, bill.get("pe_estimate"))
+    note = calibration_note(check)
+    if note:
+        table = f"{table}\n\n{note}\n"
     print(table)
     if args.markdown:
         Path(args.markdown).write_text(table)
