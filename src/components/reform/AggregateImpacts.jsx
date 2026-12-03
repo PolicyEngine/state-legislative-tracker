@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { colors, typography, spacing } from "../../designTokens";
+import { formatPercentagePoints, getPovertyChangeInPoints } from "../../lib/povertyImpact";
 import DecileChart from "./DecileChart";
 import WinnersLosersChart, { getWinnersLosersTitle } from "./WinnersLosersChart";
 import ChartExportWrapper from "./ChartExportWrapper";
@@ -17,12 +18,6 @@ const formatCurrency = (value) => {
     return `${sign}$${(absValue / 1e3).toFixed(0)}K`;
   }
   return `${sign}$${absValue.toFixed(0)}`;
-};
-
-const formatPctChange = (value, decimals = 1) => {
-  if (value === null || value === undefined) return "N/A";
-  const sign = value > 0 ? "+" : "";
-  return `${sign}${value.toFixed(decimals)}%`;
 };
 
 export default function AggregateImpacts({ impacts, billTitle, isFederal = false }) {
@@ -63,6 +58,8 @@ export default function AggregateImpacts({ impacts, billTitle, isFederal = false
     : impacts;
 
   const { budgetaryImpact, povertyImpact, childPovertyImpact, winnersLosers, decileImpact } = yearImpacts;
+  const povertyPp = getPovertyChangeInPoints(povertyImpact);
+  const childPovertyPp = getPovertyChangeInPoints(childPovertyImpact);
   const analysisYear = selectedYear || impacts.analysisYear;
 
   // Use state income tax revenue impact for display
@@ -201,9 +198,9 @@ export default function AggregateImpacts({ impacts, billTitle, isFederal = false
             fontSize: typography.fontSize.base,
             fontWeight: typography.fontWeight.bold,
             fontFamily: typography.fontFamily.primary,
-            color: povertyImpact?.percentChange < 0 ? colors.primary[600] : (povertyImpact?.percentChange > 0 ? colors.red[600] : colors.secondary[900]),
+            color: povertyPp < 0 ? colors.primary[600] : (povertyPp > 0 ? colors.red[600] : colors.secondary[900]),
           }}>
-            {povertyImpact?.percentChange !== 0 ? formatPctChange(povertyImpact?.percentChange) : "No change"}
+            {povertyPp === 0 ? "No change" : formatPercentagePoints(povertyPp, { showPlus: true })}
           </span>
         </div>
         <div style={{
@@ -224,9 +221,9 @@ export default function AggregateImpacts({ impacts, billTitle, isFederal = false
             fontSize: typography.fontSize.base,
             fontWeight: typography.fontWeight.bold,
             fontFamily: typography.fontFamily.primary,
-            color: childPovertyImpact?.percentChange < 0 ? colors.primary[600] : (childPovertyImpact?.percentChange > 0 ? colors.red[600] : colors.secondary[900]),
+            color: childPovertyPp < 0 ? colors.primary[600] : (childPovertyPp > 0 ? colors.red[600] : colors.secondary[900]),
           }}>
-            {childPovertyImpact?.percentChange !== 0 ? formatPctChange(childPovertyImpact?.percentChange) : "No change"}
+            {childPovertyPp === 0 ? "No change" : formatPercentagePoints(childPovertyPp, { showPlus: true })}
           </span>
         </div>
       </div>

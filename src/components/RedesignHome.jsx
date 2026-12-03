@@ -5,6 +5,7 @@ import { useProcessedBills, StageBadge, BillActionModal, AnalysisRequestModal } 
 import { stateData } from "../data/states";
 import { colors, typography, spacing } from "../designTokens";
 import { BASE_PATH } from "../lib/basePath";
+import { formatPercentagePoints, getPovertyChangeInPoints } from "../lib/povertyImpact";
 
 // ============== Helpers ==============
 
@@ -47,13 +48,6 @@ function readBudget(imp) {
   if (b.stateRevenueImpact != null) return b.stateRevenueImpact;
   if (b.netCost != null) return b.netCost;
   if (b.budgetaryImpact != null) return b.budgetaryImpact;
-  return null;
-}
-
-function readPovertyPct(imp) {
-  const y = resolveYearImpact(imp);
-  const p = y?.povertyImpact;
-  if (p?.percentChange != null) return p.percentChange; // already a %
   return null;
 }
 
@@ -1111,7 +1105,7 @@ function ImpactRow({ rank, bill, last }) {
   const imp = bill.impact;
   const budget = readBudget(imp);
   const shares = winnersLosersShares(imp);
-  const povertyPct = readPovertyPct(imp);
+  const povertyPp = getPovertyChangeInPoints(resolveYearImpact(imp)?.povertyImpact);
 
   const isFederal = bill.state === "all" || bill.state === "federal" || bill.state === "US" || bill.jurisdiction_code === "US";
   const locus = isFederal ? "FED" : (bill.state || "").toUpperCase();
@@ -1202,11 +1196,11 @@ function ImpactRow({ rank, bill, last }) {
           }}
         >
           <span style={{ fontWeight: typography.fontWeight.medium, color: colors.text.secondary }}>{bill.id.toUpperCase()}</span>
-          {povertyPct != null && povertyPct !== 0 && (
+          {povertyPp != null && povertyPp !== 0 && (
             <>
               <span>·</span>
-              <span style={{ color: povertyPct < 0 ? colors.primary[700] : colors.red[600] }}>
-                {povertyPct < 0 ? "↓" : "↑"} poverty {Math.abs(povertyPct).toFixed(2)}%
+              <span style={{ color: povertyPp < 0 ? colors.primary[700] : colors.red[600] }}>
+                {povertyPp < 0 ? "↓" : "↑"} poverty {formatPercentagePoints(Math.abs(povertyPp))}
               </span>
             </>
           )}

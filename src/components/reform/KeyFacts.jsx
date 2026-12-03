@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { colors, typography, spacing } from "../../designTokens";
 import { getKeyFacts } from "../../data/analysisKeyFacts";
+import { formatPercentagePoints, getPovertyChangeInPoints } from "../../lib/povertyImpact";
 
 const formatCurrency = (value) => {
   if (value === null || value === undefined) return null;
@@ -65,38 +66,35 @@ function generateKeyFacts(data, year, isFederal = false) {
   }
 
   // 4. Poverty impact
-  const pov = data.povertyImpact;
-  if (pov?.percentChange != null && pov.percentChange !== 0) {
-    const direction = pov.percentChange < 0 ? "Reduces" : "Increases";
+  const povertyPp = getPovertyChangeInPoints(data.povertyImpact);
+  if (povertyPp) {
+    const direction = povertyPp < 0 ? "Reduces" : "Increases";
     facts.push({
       icon: "poverty",
       parts: [
         { text: `${direction} poverty by ` },
-        { text: `${Math.abs(pov.percentChange).toFixed(1)}%`, bold: true },
+        { text: formatPercentagePoints(Math.abs(povertyPp)), bold: true },
         { text: yearLabel },
       ],
     });
   }
 
   // 5. Child poverty (only if different direction or notably different magnitude)
-  const cpov = data.childPovertyImpact;
-  if (cpov?.percentChange != null && cpov.percentChange !== 0) {
-    const isDifferentDirection = pov?.percentChange != null &&
-      Math.sign(cpov.percentChange) !== Math.sign(pov.percentChange);
-    const isMuchLarger = pov?.percentChange != null &&
-      Math.abs(cpov.percentChange) > Math.abs(pov.percentChange) * 1.5;
-
-    if (isDifferentDirection || isMuchLarger || !pov?.percentChange) {
-      const direction = cpov.percentChange < 0 ? "Reduces" : "Increases";
-      facts.push({
-        icon: "childPoverty",
-        parts: [
-          { text: `${direction} child poverty by ` },
-          { text: `${Math.abs(cpov.percentChange).toFixed(1)}%`, bold: true },
-          { text: yearLabel },
-        ],
-      });
-    }
+  const childPovertyPp = getPovertyChangeInPoints(data.childPovertyImpact);
+  if (childPovertyPp && (
+    !povertyPp ||
+    Math.sign(childPovertyPp) !== Math.sign(povertyPp) ||
+    Math.abs(childPovertyPp) > Math.abs(povertyPp) * 1.5
+  )) {
+    const direction = childPovertyPp < 0 ? "Reduces" : "Increases";
+    facts.push({
+      icon: "childPoverty",
+      parts: [
+        { text: `${direction} child poverty by ` },
+        { text: formatPercentagePoints(Math.abs(childPovertyPp)), bold: true },
+        { text: yearLabel },
+      ],
+    });
   }
 
   return facts;
