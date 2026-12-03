@@ -33,6 +33,11 @@ on:
         required: false
         default: true
         type: boolean
+      no_writes:
+        description: "Encode, but write nothing to Supabase and open no PR; upload the PR body instead"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: auto-encode
@@ -66,6 +71,11 @@ jobs:
         id: pick
         run: python scripts/select_for_encoding.py --cap "$CAP" ${BILL:+--bill "$BILL"} --github-output
 
+      # Read-only: where bills stand, shown on the run's summary page.
+      - name: Intake funnel
+        if: always()
+        run: python scripts/intake_funnel.py --since 2026 >> "$GITHUB_STEP_SUMMARY"
+
   encode:
     needs: select
     if: needs.select.outputs.count != '0' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
@@ -91,6 +101,7 @@ jobs:
       BILL_NUMBER: ${{ matrix.bill.bill_number }}
       RESEARCH_ID: ${{ matrix.bill.research_id }}
       MAX_USD: ${{ vars.AUTO_ENCODE_MAX_USD || '8' }}
+      NO_WRITES: ${{ github.event_name == 'workflow_dispatch' && inputs.no_writes && 'true' || 'false' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v6
@@ -131,8 +142,10 @@ jobs:
       - name: Encode the bill
         # Inputs reach the prompt through env, never inline ${{ }}.
         run: |
-          rm -f /tmp/encode-bill-outcome.json
-          claude -p "/encode-bill $BILL_STATE $BILL_NUMBER --ci" \
+          rm -f /tmp/encode-bill-outcome.json /tmp/encode-bill-pr.md
+          FLAGS="--ci"
+          if [ "$NO_WRITES" = "true" ]; then FLAGS="--ci --no-writes"; fi
+          claude -p "/encode-bill $BILL_STATE $BILL_NUMBER $FLAGS" \
             --permission-mode acceptEdits \
             --allowedTools "Bash,Read,Write,Edit,WebFetch,WebSearch,Agent,Task" \
             --max-budget-usd "$MAX_USD" \
@@ -140,8 +153,9 @@ jobs:
 
       - name: Record the outcome
         # claude -p exits 0 even when the command bails, so the outcome file
-        # /encode-bill --ci writes is the contract; none means failed.
-        if: always()
+        # /encode-bill --ci writes is the contract; none means failed. A
+        # no-writes run records nothing.
+        if: always() && env.NO_WRITES != 'true'
         run: python scripts/select_for_encoding.py --record --bill-id "$BILL_ID" --outcome-file /tmp/encode-bill-outcome.json --run-url "$RUN_URL"
 
       - name: Upload logs
@@ -152,5 +166,7 @@ jobs:
           path: |
             /tmp/claude-output.log
             /tmp/encode-bill-outcome.json
+            /tmp/encode-bill-pr.md
+            analyses/*.json
           if-no-files-found: warn
           retention-days: 30

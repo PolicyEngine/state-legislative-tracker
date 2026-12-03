@@ -186,12 +186,18 @@ def build_issue_body(supabase, state):
             .order("confidence_score", desc=True)
         )
 
-    try:
-        rows = issue_query(issue_columns + ", priority_score").execute().data
-    except Exception as e:
-        if "column" not in str(e) and "PGRST" not in str(e):
-            raise
-        rows = issue_query(issue_columns).execute().data
+    # Newest columns first; each migration not yet applied drops a set.
+    for extra in (
+        ", priority_score, auto_encode_status, auto_encode_pr_url",
+        ", priority_score",
+        "",
+    ):
+        try:
+            rows = issue_query(issue_columns + extra).execute().data
+            break
+        except Exception as e:
+            if "column" not in str(e) and "PGRST" not in str(e):
+                raise
 
     encoded = supabase.table("research") \
         .select("id, status, legiscan_bill_id") \
@@ -215,7 +221,22 @@ def build_issue_body(supabase, state):
         checklist_lines.append(f"- [{check}] {b['bill_number']} — {title_short} (`/encode-bill {state} {b['bill_number']}`)")
 
     def band(b):
+        # A bill encoding found to need new code goes to a person, whatever
+        # its triage score.
+        if b.get("auto_encode_status") in ("structural", "not_modelable"):
+            return "review"
         return triage_band(b["confidence_score"], b.get("priority_score"))
+
+    def auto_note(b):
+        status = b.get("auto_encode_status")
+        if status == "pr_opened" and b.get("auto_encode_pr_url"):
+            return f"[PR]({b['auto_encode_pr_url']})"
+        return {
+            "structural": "needs new code",
+            "not_modelable": "out of scope",
+            "failed": "run failed",
+            "queued": "queued",
+        }.get(status, "—")
 
     def by_priority(rows):
         return sorted(rows, key=lambda b: (-(b.get("priority_score") or 0), -b["confidence_score"]))
@@ -229,7 +250,7 @@ def build_issue_body(supabase, state):
         action = f"{(b.get('last_action') or '')[:40]} {b.get('last_action_date') or ''}"
         priority = b.get("priority_score")
         priority = "—" if priority is None else priority
-        return f"| {b['bill_number']} | {b['confidence_score']} | {priority} | {b['reform_type'] or '?'} | {title_short} | {action.strip()} | [View]({b['legiscan_url']}) |"
+        return f"| {b['bill_number']} | {b['confidence_score']} | {priority} | {b['reform_type'] or '?'} | {auto_note(b)} | {title_short} | {action.strip()} | [View]({b['legiscan_url']}) |"
 
     body = f"""## {state} Bill Triage
 
@@ -241,20 +262,20 @@ Last updated: {today}
 
 ### Encode automatically (score {AUTO_ENCODE_MIN_MODELABILITY}+, highest priority first)
 
-| Bill | Score | Priority | Type | Title | Last Action | Link |
-|------|-------|----------|------|-------|-------------|------|
+| Bill | Score | Priority | Type | Auto-encode | Title | Last Action | Link |
+|------|-------|----------|------|-------------|-------|-------------|------|
 {chr(10).join(row(b) for b in high) if high else '_None_'}
 
 ### Needs a person (score {REVIEW_MIN_MODELABILITY}-{AUTO_ENCODE_MIN_MODELABILITY - 1}, priority {REVIEW_MIN_PRIORITY}+)
 
-| Bill | Score | Priority | Type | Title | Last Action | Link |
-|------|-------|----------|------|-------|-------------|------|
+| Bill | Score | Priority | Type | Auto-encode | Title | Last Action | Link |
+|------|-------|----------|------|-------------|-------|-------------|------|
 {chr(10).join(row(b) for b in med) if med else '_None_'}
 
 ### Hold (everything else from 20 up)
 
-| Bill | Score | Priority | Type | Title | Last Action | Link |
-|------|-------|----------|------|-------|-------------|------|
+| Bill | Score | Priority | Type | Auto-encode | Title | Last Action | Link |
+|------|-------|----------|------|-------------|-------|-------------|------|
 {chr(10).join(row(b) for b in low) if low else '_None_'}
 
 ---

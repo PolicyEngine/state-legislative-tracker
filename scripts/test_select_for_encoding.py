@@ -133,6 +133,9 @@ def test_read_rows_pages_and_requires_the_migrations(monkeypatch):
     assert [b["bill_id"] for b in sel.read_rows(db)] == [0, 1, 2, 3, 4]
     with pytest.raises(sel.MissingColumns, match="012_add_auto_encode_fields.sql"):
         sel.read_rows(FakeDB({"processed_bills": []}, missing=True))
+    # A manual run on one named bill may read the v1 columns instead.
+    old = FakeDB({"processed_bills": [bill(9)]}, missing=True)
+    assert [b["bill_id"] for b in sel.read_rows(old, allow_base_columns=True)] == [9]
 
 
 @pytest.mark.parametrize(

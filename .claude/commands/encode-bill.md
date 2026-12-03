@@ -25,7 +25,23 @@ The auto-encode workflow (`.github/workflows/auto-encode.yml`, p452) runs this c
 {"outcome": "pr_opened", "research_id": "ga-hb12-2027", "pr_url": "https://github.com/...", "difference_pct": 12.4, "reason": ""}
 ```
 
-`outcome` is one of `pr_opened`, `structural`, `not_modelable`, `error`. The workflow treats a missing file as a failure.
+`outcome` is one of `pr_opened`, `structural`, `not_modelable`, `no_writes`, `error`. The workflow treats a missing file as a failure.
+
+### `--ci --no-writes`
+
+A test run that changes nothing: the first live run of a new setup, or a check on one bill.
+
+- Do Phases 1–3 as usual.
+- Skip Phase 4: write nothing to Supabase.
+- For Phase 5, build `/tmp/reform-config.json` with the reform and run the script offline:
+
+  ```bash
+  python scripts/compute_impacts.py --reform-json /tmp/reform-config.json --output analyses/{reform-id}.json
+  ```
+
+  The config is `{"id": "{reform-id}", "state": "{st}", "label": "{short label}", "reform": {...}, "baseline": null}`, the shape `publish-reform.yml` builds.
+- For Phase 6, write the PR body you would have opened to `/tmp/encode-bill-pr.md`. Create no branch and no PR, and don't edit `analysisDescriptions.js`.
+- Write the outcome file with `"outcome": "no_writes"` and the `difference_pct`.
 
 In CI the Supabase, Modal and GitHub credentials are already in the environment. Locally, load them from `.env.local` (or `.env`) as the steps below do.
 

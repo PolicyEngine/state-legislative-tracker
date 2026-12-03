@@ -40,10 +40,10 @@ RETRY_DAYS = int(os.environ.get("AUTO_ENCODE_RETRY_DAYS", "7"))
 # Outcomes after which a bill is never picked again: a PR exists, or the
 # encoding found it needs new code.
 FINAL_OUTCOMES = {"pr_opened", "structural", "not_modelable"}
+BASE_COLUMNS = "bill_id, state, bill_number, session_name, title, confidence_score"
 COLUMNS = (
-    "bill_id, state, bill_number, session_name, title, confidence_score, "
-    "priority_score, introduced_date, auto_encode_status, auto_encode_attempts, "
-    "auto_encode_attempted_at"
+    BASE_COLUMNS + ", priority_score, introduced_date, auto_encode_status, "
+    "auto_encode_attempts, auto_encode_attempted_at"
 )
 PAGE = 1000
 
@@ -52,15 +52,27 @@ class MissingColumns(RuntimeError):
     pass
 
 
-def read_rows(supabase):
-    """Every unskipped bill with modelability 80+, all pages. Raises
-    MissingColumns before migrations 011 and 012 are applied."""
+def read_rows(supabase, allow_base_columns=False):
+    """Every unskipped bill with modelability 80+, all pages. Before
+    migrations 011 and 012 are applied it raises MissingColumns, unless
+    allow_base_columns (a manual run on one named bill): then the bills come
+    without priority or auto-encode history."""
+    try:
+        return _read(supabase, COLUMNS)
+    except MissingColumns:
+        if not allow_base_columns:
+            raise
+        print("Warning: migrations 011/012 not applied; reading v1 scores only")
+        return _read(supabase, BASE_COLUMNS)
+
+
+def _read(supabase, columns):
     rows, offset = [], 0
     try:
         while True:
             data = (
                 supabase.table("processed_bills")
-                .select(COLUMNS)
+                .select(columns)
                 .gte("confidence_score", AUTO_ENCODE_MIN_MODELABILITY)
                 .is_("skipped_reason", "null")
                 .order("bill_id")
@@ -194,7 +206,7 @@ def main():
         print(f"Recorded bill {args.bill_id}: {status}")
         return 0 if status != "failed" else 1
 
-    rows = read_rows(supabase)
+    rows = read_rows(supabase, allow_base_columns=bool(args.bill))
     research = supabase.table("research").select("id, legiscan_bill_id").eq("type", "bill").execute().data
     encoded_ids = {r["legiscan_bill_id"] for r in research if r.get("legiscan_bill_id")}
     encoded_rids = {r["id"] for r in research}
