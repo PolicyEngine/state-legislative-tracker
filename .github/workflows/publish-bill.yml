@@ -1,23 +1,84 @@
 name: Publish Bill on PR Merge
 
+# Merging a bill-review PR publishes its bill (docs/APP_V3_BILL_CONTRACT.md).
+#
+# This ran on pull_request_target until GitHub began blocking that trigger by
+# default in public repositories without an Actions policy for it (December
+# 2026); every run then ended in startup_failure. It now runs on
+# pull_request. A run for a PR from a fork gets no secrets, so the `fork` job
+# fails with the command to publish the PR by hand, and workflow_dispatch
+# publishes any merged bill-review PR by number:
+#
+#   gh workflow run publish-bill.yml -f pr=215
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Number of the merged bill-review PR to publish"
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
 
 jobs:
+  fork:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged == true &&
+      contains(github.event.pull_request.labels.*.name, 'bill-review') &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Explain how to publish a PR from a fork
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "::error::This bill-review PR came from a fork, so this run has no secrets and did not publish the bill."
+          echo "Publish it by hand: gh workflow run publish-bill.yml -f pr=$PR_NUMBER"
+          exit 1
+
   publish:
-    if: github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'bill-review')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
+      contains(github.event.pull_request.labels.*.name, 'bill-review') &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       # The branch name comes from the PR, and this job holds secrets, so it
       # reaches the shell and Python only through environment variables,
-      # never pasted into a script, and must be a plain research id.
-      - name: Extract reform ID from branch name
-        id: extract
+      # never pasted into a script, and must be a plain research id. A manual
+      # run reads the PR from the API and checks that it is a merged
+      # bill-review PR into main.
+      - name: Read the review PR
+        id: pr
         env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_PR: ${{ inputs.pr }}
           BRANCH: ${{ github.head_ref }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
         run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            if ! printf '%s' "$INPUT_PR" | grep -Eq '^[0-9]+$'; then
+              echo "::error::pr must be a PR number, not: $INPUT_PR"
+              exit 1
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$INPUT_PR" > "$RUNNER_TEMP/pr.json"
+            OK=$(jq -r '.merged and .base.ref == "main" and ([.labels[].name] | index("bill-review") != null)' "$RUNNER_TEMP/pr.json")
+            if [ "$OK" != "true" ]; then
+              echo "::error::PR #$INPUT_PR is not a merged bill-review PR into main"
+              exit 1
+            fi
+            BRANCH=$(jq -r .head.ref "$RUNNER_TEMP/pr.json")
+            PR_URL=$(jq -r .html_url "$RUNNER_TEMP/pr.json")
+            MERGED_AT=$(jq -r .merged_at "$RUNNER_TEMP/pr.json")
+          fi
           # Branch name format: bill/{reform-id} (e.g., bill/ga-sb168)
           REFORM_ID="${BRANCH#bill/}"
           if [ -z "$REFORM_ID" ] || [ "$REFORM_ID" = "$BRANCH" ]; then
@@ -28,7 +89,11 @@ jobs:
             echo "Reform ID is not a plain research id: $REFORM_ID"
             exit 1
           fi
-          echo "reform_id=$REFORM_ID" >> "$GITHUB_OUTPUT"
+          {
+            echo "reform_id=$REFORM_ID"
+            echo "pr_url=$PR_URL"
+            echo "merged_at=$MERGED_AT"
+          } >> "$GITHUB_OUTPUT"
           echo "Found reform ID: $REFORM_ID"
 
       - name: Set up Python
@@ -40,15 +105,14 @@ jobs:
         run: pip install supabase
 
       # Publishing records the approval too (docs/APP_V3_BILL_CONTRACT.md):
-      # approved_at and the review PR. Before scripts/sql/010 is applied
-      # those columns don't exist, so it falls back to the status alone.
+      # approved_at (the merge time) and the review PR.
       - name: Publish bill to dashboard
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-          REFORM_ID: ${{ steps.extract.outputs.reform_id }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          MERGED_AT: ${{ github.event.pull_request.merged_at }}
+          REFORM_ID: ${{ steps.pr.outputs.reform_id }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+          MERGED_AT: ${{ steps.pr.outputs.merged_at }}
         run: |
           python3 << 'EOF'
           import os
