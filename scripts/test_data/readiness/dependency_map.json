@@ -525,6 +525,12 @@
    "sc_income_tax_before_non_refundable_credits",
    "sc_withheld_income_tax"
   ],
+  "gov.states.tx.tax.property.school_district_homestead_exemption.age_threshold": [
+   "tx_over_65_or_disabled_school_district_homestead_exemption_eligible"
+  ],
+  "gov.states.tx.tax.property.school_district_homestead_exemption.surviving_spouse_age_threshold": [
+   "tx_over_65_or_disabled_school_district_homestead_exemption_eligible"
+  ],
   "gov.states.ut.tax.income.rate": [
    "ut_income_tax_before_credits",
    "ut_ss_benefits_credit_max",
@@ -668,6 +674,10 @@
    "ga_low_income_credit",
    "ga_non_refundable_credits",
    "ga_surplus_tax_rebate"
+  ],
+  "ga_income_tax_before_refundable_credits": [
+   "ga_income_tax",
+   "state_income_tax_before_refundable_credits"
   ],
   "ga_itemizer_credit": [
    "ga_non_refundable_credits"
@@ -863,6 +873,9 @@
    "GA",
    "taxsim_state_agi"
   ],
+  "state_income_tax_before_refundable_credits": [
+   "state_income_tax"
+  ],
   "state_name": [
    "state_code"
   ],
@@ -889,6 +902,9 @@
   ],
   "taxsim_state_taxable_income": [
    "state_taxable_income"
+  ],
+  "tx_over_65_or_disabled_school_district_homestead_exemption_eligible": [
+   "tx_over_65_or_disabled_school_district_homestead_exemption"
   ]
  }
 }
