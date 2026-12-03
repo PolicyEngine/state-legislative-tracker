@@ -13,6 +13,12 @@ precision weights each sampled one by (all unanalyzed / sampled). By default
 the model reads only titles and summaries, because most 2026 rows have no
 bill text link and reading text for only some bills would bias the result.
 
+Priority holds the stage at "Introduced". The 2026 rows carry their
+end-of-session status, and analyzed bills more often advanced, so scoring
+the stage they ended at would credit priority with hindsight triage never
+has. The score with the end-of-session stage is reported beside it
+(v2_priority_end_stage) to show the size of that bias.
+
 Usage (reads Supabase, calls Claude, writes nothing to the database):
     python scripts/triage_backtest.py --sample 150 --out backtest/
     # with the local Claude Code login (e.g. Claude Max) instead of an API key:
@@ -31,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from bill_identity import is_encoded  # noqa: E402
+from triage_core import STAGE_KEY_POINTS, priority_score  # noqa: E402
 
 THRESHOLDS = [50, 60, 70, 80, 90]
 PRIORITY_THRESHOLDS = [30, 40, 50, 60, 70]
@@ -76,6 +83,10 @@ def summarize(rows: list[dict], neg_weight: float) -> dict:
         "v2_at": {},
         "v2_with_priority": {},
     }
+    if all("priority_end_stage" in r for r in rows):
+        out["auc"]["v2_priority_end_stage"] = auc(
+            [r["priority_end_stage"] for r in pos], [r["priority_end_stage"] for r in neg]
+        )
     for t in THRESHOLDS:
         out["v1_at"][t] = rule_metrics(rows, lambda r, t=t: r["v1"] >= t, neg_weight)
         out["v2_at"][t] = rule_metrics(rows, lambda r, t=t: r["v2"] >= t, neg_weight)
@@ -96,6 +107,11 @@ def markdown(summary: dict) -> str:
         f"Analyzed bills: {summary['analyzed']}; unanalyzed bills sampled: "
         f"{summary['unanalyzed_sampled']} (each weighted {summary['unanalyzed_weight']}).",
         "",
+        "v2_priority holds the stage at Introduced, as at triage. "
+        "v2_priority_end_stage uses each bill's end-of-session status, which "
+        "favors bills that advanced (more often the analyzed ones), so it "
+        "overstates how well priority separates them at triage.",
+        "",
         "| Score | AUC |",
         "|---|---:|",
     ]
@@ -108,6 +124,16 @@ def markdown(summary: dict) -> str:
     for key, m in summary["v2_with_priority"].items():
         lines.append(f"| {key} | {fmt(m)} |")
     return "\n".join(lines) + "\n"
+
+
+def priority_at_introduction(result: dict) -> int:
+    """A triage result's priority with the stage held at Introduced."""
+    signals = result["priority_signals"]
+    return priority_score(
+        signals["breadth"],
+        signals["fiscal_size"],
+        {**signals, "stage_points": STAGE_KEY_POINTS["introduced"]},
+    )
 
 
 def load_rows(supabase):
@@ -158,8 +184,11 @@ def main():
         from anthropic import Anthropic
 
         client = Anthropic()
+    pool = {}
+    for b in bills:
+        pool.setdefault(b["state"], []).append(b)
     scored, errors = score_bills(
-        client, pos + sample, read_text=args.with_text, workers=args.workers
+        client, pos + sample, read_text=args.with_text, workers=args.workers, pool=pool
     )
     rows = [
         {
@@ -168,7 +197,8 @@ def main():
             "analyzed": b["analyzed"],
             "v1": b["confidence_score"],
             "v2": r["confidence_score"],
-            "priority": r["priority_score"],
+            "priority": priority_at_introduction(r),
+            "priority_end_stage": r["priority_score"],
             "reform_type": r["reform_type"],
             "candidate_parameters": r["candidate_parameters"],
             "reasoning": r["scoring_reasoning"],

@@ -30,3 +30,26 @@ def test_weighted_precision_and_recall():
     assert s["v2_with_priority"]["80/50"] == {"flagged": 2.0, "precision": 1.0, "recall": 1.0}
     assert s["auc"]["v2_modelability"] == 0.75
     assert "| 80 | 21 | 5% | 50% | 12 | 17% | 100% |" in tb.markdown(s)
+
+
+def test_priority_holds_the_stage_at_introduction():
+    # Scored on a bill that ended the session signed (20 stage points).
+    result = {
+        "priority_score": 25 + 15 + 20,
+        "priority_signals": {
+            "stage_points": 20, "sponsors": 1, "bipartisan": False, "companion": None,
+            "breadth": "targeted", "fiscal_size": "medium",
+        },
+    }
+    assert tb.priority_at_introduction(result) == 25 + 15 + 6
+
+
+def test_end_of_session_priority_is_reported_beside_it():
+    rows = [
+        {"analyzed": True, "v1": 90, "v2": 90, "priority": 46, "priority_end_stage": 60},
+        {"analyzed": False, "v1": 90, "v2": 30, "priority": 50, "priority_end_stage": 50},
+    ]
+    s = tb.summarize(rows, neg_weight=1)
+    assert s["auc"]["v2_priority"] == 0.0
+    assert s["auc"]["v2_priority_end_stage"] == 1.0
+    assert "holds the stage at Introduced" in tb.markdown(s)
