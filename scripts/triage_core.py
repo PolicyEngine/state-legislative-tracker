@@ -414,9 +414,60 @@ def bill_prompt(bill: dict, text: dict | None) -> tuple[str, bool]:
     return "\n".join(lines), truncated
 
 
+class ClaudeCodeClient:
+    """Score through the Claude Code CLI (`claude -p`) instead of the API.
+
+    For local runs (the backtest, /triage-bills): the requests use whatever
+    login Claude Code has, such as a Claude Max subscription, so no API key
+    is needed. Same system prompt, schema and model; no tools, no saved
+    session. GitHub Actions has no such login and uses the API.
+    """
+
+    def __init__(self, binary: str = "claude", timeout: int = 300, runner=None):
+        import subprocess
+
+        self.binary = binary
+        self.timeout = timeout
+        self.run = runner or subprocess.run
+
+    def triage(self, index_text: str, prompt: str) -> dict:
+        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+        done = self.run(
+            [
+                self.binary,
+                "-p",
+                "--output-format", "json",
+                "--model", TRIAGE_MODEL,
+                "--effort", "low",
+                "--system-prompt", SYSTEM_PROMPT,
+                "--json-schema", json.dumps(OUTPUT_SCHEMA),
+                "--tools", "",
+                "--no-session-persistence",
+            ],
+            input=f"{index_text}\n\n{prompt}",
+            capture_output=True,
+            text=True,
+            timeout=self.timeout,
+            env=env,
+        )
+        try:
+            out = json.loads(done.stdout)
+        except json.JSONDecodeError:
+            raise RuntimeError(f"claude -p failed: {(done.stderr or done.stdout)[:300]}")
+        if out.get("is_error") or out.get("safety_stops"):
+            raise RuntimeError(f"claude -p did not score the bill: {out.get('subtype') or out.get('result')}")
+        result = out.get("structured_output")
+        if not isinstance(result, dict):
+            raise RuntimeError("claude -p returned no structured output")
+        return result
+
+
 def call_model(client, index_text: str, prompt: str) -> dict:
     """One structured-output request. The system prompt and the state's
-    parameter list are cached, so bills from one state share that prefix."""
+    parameter list are cached, so bills from one state share that prefix.
+    A ClaudeCodeClient scores through the Claude Code CLI instead."""
+    if isinstance(client, ClaudeCodeClient):
+        return client.triage(index_text, prompt)
     response = client.beta.messages.create(
         model=TRIAGE_MODEL,
         # Thinking counts toward max_tokens; the reply itself is short JSON.

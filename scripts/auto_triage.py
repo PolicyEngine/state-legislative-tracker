@@ -20,6 +20,7 @@ Usage:
     python scripts/auto_triage.py --state GA --propose proposals.json   # score, save nothing
     python scripts/auto_triage.py --apply proposals.json                # save approved scores
     python scripts/auto_triage.py --retriage-changed --limit 50          # rescore changed texts
+    python scripts/auto_triage.py --state GA --propose p.json --via claude-code  # score with your Claude Code login
 
 policyengine-us must be installed for the parameter list
 (`pip install --no-deps policyengine-us` is enough), and pyyaml and pypdf
@@ -37,6 +38,7 @@ from supabase import create_client
 
 from bill_identity import is_encoded
 from triage_core import (
+    ClaudeCodeClient,
     fetch_bill_text,
     parameter_index,
     save_triage,
@@ -51,15 +53,28 @@ BASE_COLUMNS = (
 EXTRA_COLUMNS = ", sponsors, bill_text_url, bill_text_sha256"
 
 
+PAGE = 1000  # Supabase returns at most 1,000 rows per request
+
+
 def select_bills(supabase, build):
-    """Run a processed_bills query with the 009/011 columns, falling back to
-    the base columns when those migrations aren't applied yet."""
+    """Run a processed_bills query, every page of it (the query must order
+    by bill_id so pages don't overlap), with the 009/011 columns, falling
+    back to the base columns when those migrations aren't applied yet."""
+    def every_page(cols):
+        rows, offset = [], 0
+        while True:
+            data = build(cols).range(offset, offset + PAGE - 1).execute().data
+            rows.extend(data)
+            if len(data) < PAGE:
+                return rows
+            offset += PAGE
+
     try:
-        return build(BASE_COLUMNS + EXTRA_COLUMNS).execute().data
+        return every_page(BASE_COLUMNS + EXTRA_COLUMNS)
     except Exception as e:
         if "column" not in str(e) and "PGRST" not in str(e):
             raise
-        return build(BASE_COLUMNS).execute().data
+        return every_page(BASE_COLUMNS)
 
 def fetch_unscored_bills(supabase, limit=None, state=None):
     """Fetch bills that need scoring."""
@@ -74,7 +89,7 @@ def fetch_unscored_bills(supabase, limit=None, state=None):
         .select(cols)
         .eq("confidence_score", 0)
         .is_("skipped_reason", "null")
-        .order("state, bill_number"),
+        .order("bill_id"),
     )
 
     bills = [b for b in rows if not is_encoded(b, encoded_ids, encoded_rids)]
@@ -94,7 +109,7 @@ def fetch_changed_bills(supabase, limit=None, state=None, session=None):
         .select(cols)
         .gt("confidence_score", 0)
         .is_("skipped_reason", "null")
-        .order("state, bill_number"),
+        .order("bill_id"),
     )
     encoded = supabase.table("research").select("id, legiscan_bill_id").eq("type", "bill").execute()
     encoded_ids = {r["legiscan_bill_id"] for r in encoded.data if r.get("legiscan_bill_id")}
@@ -113,32 +128,41 @@ def fetch_changed_bills(supabase, limit=None, state=None, session=None):
     return changed
 
 
-def score_bills(client, bills, *, read_text=True, texts=None, session=None, log=print):
-    """Triage each bill; returns [(bill, result)] and an error count. Bills
-    are grouped by state so each state's cached parameter list is reused."""
+def score_bills(client, bills, *, read_text=True, texts=None, session=None, log=print, workers=1):
+    """Triage each bill; returns [(bill, result)] in state order and an error
+    count. Bills are grouped by state so each state's cached parameter list
+    is reused; workers > 1 scores that many at once (for the CLI client,
+    whose calls don't share a cache)."""
+    from concurrent.futures import ThreadPoolExecutor
+
     texts = texts or {}
-    indexes = {}
-    scored, errors = [], 0
-    for i, bill in enumerate(sorted(bills, key=lambda b: (b["state"], b["bill_number"]))):
-        log(f"[{i+1}/{len(bills)}] {bill['state']} {bill['bill_number']}...", end=" ", flush=True)
+    ordered = sorted(bills, key=lambda b: (b["state"], b["bill_number"]))
+    indexes = {state: parameter_index(state) for state in dict.fromkeys(b["state"] for b in ordered)}
+
+    def one(item):
+        i, bill = item
         try:
-            state = bill["state"]
-            if state not in indexes:
-                indexes[state] = parameter_index(state)
             text = texts.get(bill["bill_id"])
             if text is None and read_text:
                 text = fetch_bill_text(bill.get("bill_text_url"), session=session)
-            result = triage_bill(client, bill, indexes[state], text, others=bills)
+            result = triage_bill(client, bill, indexes[bill["state"]], text, others=bills)
             log(
+                f"[{i+1}/{len(ordered)}] {bill['state']} {bill['bill_number']}: "
                 f"{result['confidence_score']} ({result['reform_type']}), "
-                f"priority {result['priority_score']}, "
-                f"read {result['triage_text_source']}"
+                f"priority {result['priority_score']}, read {result['triage_text_source']}"
             )
-            scored.append((bill, result))
+            return bill, result
         except Exception as e:
-            log(f"ERROR: {e}")
-            errors += 1
-    return scored, errors
+            log(f"[{i+1}/{len(ordered)}] {bill['state']} {bill['bill_number']}: ERROR: {e}")
+            return bill, None
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(one, enumerate(ordered)))
+    else:
+        outcomes = [one(item) for item in enumerate(ordered)]
+    scored = [(b, r) for b, r in outcomes if r is not None]
+    return scored, len(outcomes) - len(scored)
 
 
 def build_issue_body(supabase, state):
@@ -292,13 +316,20 @@ def main():
     parser.add_argument("--propose", metavar="FILE", help="Score and write proposals to FILE; save nothing")
     parser.add_argument("--apply", metavar="FILE", help="Save the (approved, possibly edited) proposals in FILE")
     parser.add_argument(
+        "--via",
+        choices=["api", "claude-code"],
+        default="api",
+        help="api (ANTHROPIC_API_KEY) or claude-code (the local Claude Code login, e.g. Claude Max)",
+    )
+    parser.add_argument(
         "--retriage-changed",
         action="store_true",
         help="Rescore scored bills whose bill text changed since they were triaged",
     )
     args = parser.parse_args()
 
-    needed = ["SUPABASE_URL", "SUPABASE_KEY"] + ([] if args.apply else ["ANTHROPIC_API_KEY"])
+    needs_key = not args.apply and args.via == "api"
+    needed = ["SUPABASE_URL", "SUPABASE_KEY"] + (["ANTHROPIC_API_KEY"] if needs_key else [])
     for var in needed:
         if not os.environ.get(var):
             print(f"Error: {var} not set")
@@ -316,7 +347,11 @@ def main():
             update_issues(supabase, args.repo, states)
         return 0
 
-    client = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    client = (
+        ClaudeCodeClient()
+        if args.via == "claude-code"
+        else Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    )
     texts = {}
     if args.retriage_changed:
         changed = fetch_changed_bills(supabase, limit=args.limit, state=state)

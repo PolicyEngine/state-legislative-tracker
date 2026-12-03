@@ -9,6 +9,7 @@ mock transport answers it. Run with:
 
 import json
 import sys
+import types
 from pathlib import Path
 
 import httpx2
@@ -294,3 +295,41 @@ def test_save_falls_back_to_v1_columns_once(capsys):
     tc.save_triage(supabase, 2, result, "now")
     assert [sorted(s) for s in supabase.t.saved] == [["confidence_score", "reform_type", "scoring_reasoning"]] * 2
     assert capsys.readouterr().out.count("011_add_triage_v2_fields.sql") == 1
+
+
+def test_claude_code_client_runs_the_cli_with_the_same_prompt_and_schema(monkeypatch):
+    calls = []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "should-not-be-passed")
+
+    def runner(cmd, input, capture_output, text, timeout, env):
+        calls.append({"cmd": cmd, "input": input, "env": env})
+        out = {"is_error": False, "subtype": "success", "structured_output": GOOD}
+        return types.SimpleNamespace(stdout=json.dumps(out), stderr="")
+
+    client = tc.ClaudeCodeClient(runner=runner)
+    result = tc.triage_bill(client, BILL, INDEX, None)
+    assert result["confidence_score"] == 92
+    (call,) = calls
+    cmd = call["cmd"]
+    assert cmd[:2] == ["claude", "-p"]
+    assert cmd[cmd.index("--model") + 1] == "claude-sonnet-5-5"
+    assert cmd[cmd.index("--system-prompt") + 1] == tc.SYSTEM_PROMPT
+    assert json.loads(cmd[cmd.index("--json-schema") + 1]) == tc.OUTPUT_SCHEMA
+    assert cmd[cmd.index("--tools") + 1] == ""
+    assert "--no-session-persistence" in cmd
+    assert call["input"].startswith("Parameter list for GA")
+    # The CLI uses its own login; an API key in the environment would win.
+    assert "ANTHROPIC_API_KEY" not in call["env"]
+
+
+def test_claude_code_client_errors(monkeypatch):
+    def reply_with(out, stdout=None):
+        return lambda *a, **k: types.SimpleNamespace(stdout=stdout or json.dumps(out), stderr="boom")
+
+    with pytest.raises(RuntimeError, match="did not score"):
+        tc.ClaudeCodeClient(runner=reply_with({"is_error": True, "subtype": "error_max_turns"})).triage("i", "p")
+    with pytest.raises(RuntimeError, match="no structured output"):
+        tc.ClaudeCodeClient(runner=reply_with({"is_error": False, "result": "hi"})).triage("i", "p")
+    with pytest.raises(RuntimeError, match="failed: boom"):
+        tc.ClaudeCodeClient(runner=reply_with({}, stdout="not json")).triage("i", "p")
+

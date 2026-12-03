@@ -43,7 +43,7 @@ def test_score_bills_reads_each_state_parameter_list_once(monkeypatch):
     monkeypatch.setattr(auto_triage, "triage_bill", lambda client, bill, index, text, others: fake_result(bill))
     scored, errors = auto_triage.score_bills(None, BILLS, read_text=False, log=lambda *a, **k: None)
     assert errors == 0
-    assert reads == ["CO", "GA"]
+    assert sorted(reads) == ["CO", "GA"]
     # Grouped by state, so a state's cached prefix is reused back to back.
     assert [b["bill_id"] for b, _ in scored] == [1, 3, 2]
 
@@ -82,6 +82,10 @@ class Query:
     def order(self, *a, **k):
         return self
 
+    def range(self, start, end):
+        self.window = (start, end)
+        return self
+
     def update(self, data):
         self.db.updates.append(data)
         return self
@@ -90,6 +94,9 @@ class Query:
         if self.db.missing and any(c in self.cols for c in ("sponsors", "priority_score")):
             raise Exception("{'code': 'PGRST204', 'message': 'column does not exist'}")
         rows = self.db.rows.get(self.table, [])
+        if getattr(self, "window", None):
+            start, end = self.window
+            rows = rows[start : end + 1]
         return types.SimpleNamespace(data=rows)
 
 
@@ -159,3 +166,19 @@ def test_issue_body_before_migration_011():
 @pytest.mark.parametrize("flag", ["--propose", "--apply"])
 def test_flags_are_documented(flag):
     assert flag in (auto_triage.__doc__ or "")
+
+
+def test_score_bills_with_workers_keeps_state_order(monkeypatch):
+    monkeypatch.setattr(auto_triage, "parameter_index", lambda state: [])
+    monkeypatch.setattr(auto_triage, "triage_bill", lambda client, bill, index, text, others: fake_result(bill))
+    scored, errors = auto_triage.score_bills(None, BILLS, read_text=False, log=lambda *a, **k: None, workers=3)
+    assert errors == 0
+    assert [b["bill_id"] for b, _ in scored] == [1, 3, 2]
+
+
+def test_bill_reads_page_past_1000_rows(monkeypatch):
+    monkeypatch.setattr(auto_triage, "PAGE", 2)
+    many = [{"bill_id": i, "state": "GA", "bill_number": f"HB {i}", "title": "t"} for i in range(5)]
+    db = FakeDB({"processed_bills": many, "research": []})
+    assert [b["bill_id"] for b in auto_triage.fetch_unscored_bills(db)] == [0, 1, 2, 3, 4]
+

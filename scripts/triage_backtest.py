@@ -15,6 +15,8 @@ bill text link and reading text for only some bills would bias the result.
 
 Usage (reads Supabase, calls Claude, writes nothing to the database):
     python scripts/triage_backtest.py --sample 150 --out backtest/
+    # with the local Claude Code login (e.g. Claude Max) instead of an API key:
+    python scripts/triage_backtest.py --sample 150 --via claude-code --workers 4
 """
 
 from __future__ import annotations
@@ -132,12 +134,14 @@ def main():
     parser.add_argument("--seed", type=int, default=2027)
     parser.add_argument("--with-text", action="store_true", help="Read bill text where a link exists")
     parser.add_argument("--out", default="backtest", help="Directory for results.json and summary.md")
+    parser.add_argument("--via", choices=["api", "claude-code"], default="api")
+    parser.add_argument("--workers", type=int, default=1, help="Bills scored at once")
     args = parser.parse_args()
 
-    from anthropic import Anthropic
     from supabase import create_client
 
     from auto_triage import score_bills
+    from triage_core import ClaudeCodeClient
 
     supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
     bills = load_rows(supabase)
@@ -148,7 +152,15 @@ def main():
     neg_weight = len(neg) / len(sample) if sample else 1.0
     print(f"{len(pos)} analyzed and {len(neg)} unanalyzed scored bills; sampling {len(sample)}")
 
-    scored, errors = score_bills(Anthropic(), pos + sample, read_text=args.with_text)
+    if args.via == "claude-code":
+        client = ClaudeCodeClient()
+    else:
+        from anthropic import Anthropic
+
+        client = Anthropic()
+    scored, errors = score_bills(
+        client, pos + sample, read_text=args.with_text, workers=args.workers
+    )
     rows = [
         {
             "bill_id": b["bill_id"],
