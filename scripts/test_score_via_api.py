@@ -835,6 +835,19 @@ def test_calibration_check_runs_the_readiness_lookup_offline():
     assert rows and all(r["kind"] == "scorecard" for r in rows)
 
 
+
+@pytest.mark.parametrize("reform", [{}, {"_skip_params": []}, None])
+def test_calibration_check_skips_a_reform_with_no_paths(reform, capsys, monkeypatch):
+    import readiness_lookup as rl
+
+    def no_download(*a, **k):
+        raise AssertionError("downloaded for an empty reform")
+
+    monkeypatch.setattr(rl, "load_dependency_map", no_download)
+    assert ce.calibration_check("GA", reform) is None
+    assert "no parameter paths" in capsys.readouterr().err
+    assert ce.calibration_note(None) == ""
+
 def test_write_falls_back_before_migration_010(capsys):
     db = DB(missing={"validation_metadata": {"comparisons"}})
     assert ce.write(db, "ga-hb12-2027", [{"source": "x"}], {"state": "GA"}) is False

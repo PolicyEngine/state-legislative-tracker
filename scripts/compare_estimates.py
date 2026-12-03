@@ -235,11 +235,18 @@ def comparisons(bill: dict, scorecard_claims: list[dict] | None = None) -> list[
     return rows
 
 
-def calibration_check(state: str, reform_params: dict, *, loaders=None) -> dict:
-    """scripts/readiness_lookup.py's result for this reform and state.
+def calibration_check(state: str, reform_params: dict, *, loaders=None) -> dict | None:
+    """scripts/readiness_lookup.py's result for this reform and state, or
+    None when the reform has no parameter paths (only `_` keys, or none):
+    there is nothing to trace, so the check is skipped, as with
+    --no-calibration, and nothing is downloaded.
 
     loaders maps deps, kinds, release_data, national_data and scorecard to
     already-loaded data (tests pass them; otherwise they're fetched)."""
+    reform = {k: v for k, v in (reform_params or {}).items() if not k.startswith("_")}
+    if not reform:
+        print("Calibration check skipped: the reform has no parameter paths.", file=sys.stderr)
+        return None
     import readiness_lookup as rl
 
     loaders = loaders or {}
@@ -252,7 +259,6 @@ def calibration_check(state: str, reform_params: dict, *, loaders=None) -> dict:
         else rl.load_targets(None)
     )
     scorecard = loaders.get("scorecard") or rl.load_scorecard()
-    reform = {k: v for k, v in reform_params.items() if not k.startswith("_")}
     return rl.lookup(
         state,
         reform=reform,
