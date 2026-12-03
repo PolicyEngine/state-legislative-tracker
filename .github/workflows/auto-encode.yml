@@ -95,6 +95,10 @@ jobs:
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      # API v1 client for scoring through the Public API (#246). Without
+      # them, /encode-bill scores with compute_impacts.py.
+      PUBLIC_API_CLIENT_ID: ${{ secrets.PUBLIC_API_CLIENT_ID }}
+      PUBLIC_API_CLIENT_SECRET: ${{ secrets.PUBLIC_API_CLIENT_SECRET }}
       GH_TOKEN: ${{ github.token }}
       BILL_ID: ${{ matrix.bill.bill_id }}
       BILL_STATE: ${{ matrix.bill.state }}
