@@ -190,3 +190,25 @@ def test_processed_bills_admits_a_reused_number_from_a_new_session():
 )
 def test_current_congress(day, congress):
     assert current_congress(day) == congress
+
+
+@pytest.mark.parametrize(
+    "state, number, session, encoded",
+    [
+        ("CT", "SB00078", "2026", "ct-sb78"),
+        ("UT", "SB0060", "2026", "ut-sb60"),
+        ("NY", "A05661", "2025-2026 Regular Session", "ny-a5661"),
+        ("KY", "HB 001", "2027", "ky-hb1-2027"),
+    ],
+)
+def test_is_encoded_ignores_leading_zeros(state, number, session, encoded):
+    from bill_identity import is_encoded, research_id_key
+
+    bill = {"bill_id": 1, "state": state, "bill_number": number, "session_name": session}
+    assert is_encoded(bill, set(), {encoded})
+    # A different bill number still doesn't match.
+    assert not is_encoded({**bill, "bill_number": number + "1"}, set(), {encoded})
+    assert research_id_key("ct-sb00078") == research_id_key("ct-sb78") == "ct-sb78"
+    # Zeros inside a number stay.
+    assert research_id_key("ny-a5061") == "ny-a5061"
+
