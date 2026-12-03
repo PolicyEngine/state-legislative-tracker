@@ -12,7 +12,7 @@ From the 2027 sessions on, a bill analysis is scored and published through App v
 | Approved | `publish-bill.yml` when the bill-review PR merges | `research` | `published`, `approved_at` set |
 | Recorded | `publish-bill.yml` → `scripts/record_publication.py` | the CRM's `publications` | one record per research id |
 
-App v3's feed shows `published` bill rows only, so merging the review PR is what lists a bill.
+App v3's feed shows `published` bill rows only (policyengine-app-v2#1658), so merging the review PR is what lists a bill. Until #1658 is live, the feed hides `in_review` rows instead. That has the same effect only because `/encode-bill` always writes `in_review`, so nothing should write a bill row with another unapproved status (`in_progress`, `planned`) before then.
 
 ## 2. Fields
 
@@ -21,7 +21,7 @@ App v3's feed shows `published` bill rows only, so merging the review PR is what
 | `sponsors` | `processed_bills`, copied to `research` | importer; `/encode-bill` copies it | overview: "Introduced by …" |
 | `introduced_date` | `processed_bills`, copied to `research` | importer; `/encode-bill` | overview; days from filing |
 | `bill_text_url` | `processed_bills`, copied to `research` | importer; `/encode-bill` | overview: "Bill text" link (falls back to `research.url`) |
-| `session_name`, `session_year` | `research` (`session_name` also on `processed_bills`) | `/encode-bill` | session filter (2027 default, 2026 archive) |
+| `session_name`, `session_year` | `research` (`session_name` also on `processed_bills`) | `/encode-bill` | session tabs (2027 default, earlier years as an archive). `session_name` is the OpenStates session identifier, as on `processed_bills` (for example `2027_28`), not a display name, so the overview reads "2027 session" from `session_year` (policyengine-app-v2#1646) |
 | `session_start_date`, `session_end_date`, `session_classification` | `processed_bills` | importer | session filter; special sessions |
 | `description` | `research` | `/encode-bill` | overview: what the bill does, neutral wording |
 | `app_report_id`, `app_report_url` | `research` | `/encode-bill` after scoring through the Public API | opens the saved report, so readers see the reviewed numbers |
@@ -29,9 +29,9 @@ App v3's feed shows `published` bill rows only, so merging the review PR is what
 | `comparisons` | `validation_metadata` | comparison step of `/encode-bill` | Validation tab table |
 | `calibration_check` | `validation_metadata` | `scripts/readiness_lookup.py` via `/encode-bill` | Validation tab: calibrated and uncalibrated inputs |
 
-Copies onto `research` are deliberate. App v3 reads `research` with `select=*`, so new columns there need no change in App v3. It reads `processed_bills` with a fixed column list, and a list that names a missing column fails the whole read. So App v3 starts selecting the new `processed_bills` columns only after `scripts/sql/009_add_bill_intake_metadata.sql` is applied.
+Copies onto `research` are deliberate. App v3 reads `research` with `select=*`, so new columns there need no change in App v3. It reads `processed_bills` and `validation_metadata` with fixed column lists, and a list that names a missing column fails the whole read, so the whole bill feed fails. So App v3 reads a new column on either table in a separate query that can fail on its own, as it does for `comparisons` (policyengine-app-v2#1658) and for `reform_impacts.baseline_params`, or adds it to the fixed list only once the migration is applied everywhere App v3 reads from.
 
-Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `010_add_app_v3_bill_fields.sql`. Both use `ADD COLUMN IF NOT EXISTS`. The importer saves without its columns, printing one warning, until 009 runs.
+Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `010_add_app_v3_bill_fields.sql`. Both use `ADD COLUMN IF NOT EXISTS`. 009 to 012 were applied to the production database on 3 December 2026, under these file names; a new migration takes the next free number (013 or later). The importer saves without its columns, printing one warning, if 009 is missing.
 
 ## 3. Comparison rows
 
@@ -55,12 +55,15 @@ Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `0
 
 - `tier`: `official` (state fiscal or revenue office, JCT, CBO), `think_tank`, or `approximation` (our own derivation from administrative data).
 - `kind`: `fiscal_note`, `revenue_estimate`, `third_party`, or `scorecard` (our nearest scored bill, with its own ratio).
-- `band`, from |ratio − 1|: `under_10`, `10_to_25`, `25_to_50`, `over_50`. These are the thresholds the bill-review PRs already use.
+- `ratio` is `pe_estimate / estimate`, rounded to four places; in the example, −697,798,094 / −680,000,000 = 1.03.
+- `band`, from |ratio − 1|: `under_10` (below 0.10), `10_to_25` (0.10 up to 0.25), `25_to_50` (0.25 up to 0.50), `over_50` (0.50 and above). An exact edge goes to the wider band: |ratio − 1| = 0.10 is `10_to_25`. These are the thresholds the bill-review PRs already use; `band_of` in `scripts/compare_estimates.py` (tracker #246) applies them.
 - Every estimate found is recorded, including ones the analysis does not match, following the comparables process (policyengine-scorecard `docs/COMPARABLES.md`).
+
+`validation_metadata.calibration_check` is the result of `lookup()` in `scripts/readiness_lookup.py` (tracker #242) for the bill's state and reform: the same object the script writes as JSON. Its shape is defined there, with the script's tests as examples.
 
 ## 4. The saved report
 
-`/encode-bill` scores through the Public API, which runs the dataset and model version App v3 runs. The calls are `POST /us/policy`, then `GET /us/economy/{id}/over/0?region=state/{st}&time_period={year}`, then `POST /v2/user-reports`. Its UUID is `app_report_id`, and `https://policyengine.org/us/report/{uuid}` opens it for anyone. A CI run needs a Public API machine credential; until one exists, `/encode-bill` keeps scoring with `scripts/compute_impacts.py`.
+`/encode-bill` scores through the Public API, which runs the dataset and model version App v3 runs. The calls are `POST /us/policy`, then `GET /us/economy/{id}/over/0?region=state/{st}&time_period={year}`, then `POST /v2/user-reports`. Its UUID is `app_report_id`, and `https://policyengine.org/us/report/{uuid}` opens it for anyone. A CI run needs a Public API machine credential: the tracker repository secrets `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET`, added on 3 December 2026 for an API v1 client. Where they aren't set (including runs on a laptop), `/encode-bill` keeps scoring with `scripts/compute_impacts.py`.
 
 ## 5. The CRM record
 
