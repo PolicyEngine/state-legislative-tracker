@@ -6,6 +6,7 @@ import {
   ORDINAL_SESSIONS,
   SESSION_SUFFIX_FROM_YEAR,
   TERM_FROM_ONE_YEAR,
+  billKey,
   findBillResearch,
   findProcessedValue,
   indexBillResearch,
@@ -15,6 +16,8 @@ import {
   researchBillKey,
   researchMatch,
   sessionStartYear,
+  sessionSuffix,
+  specialSession,
 } from './researchId';
 
 describe('researchBillKey', () => {
@@ -24,6 +27,12 @@ describe('researchBillKey', () => {
 
   it('keeps the session year that 2027 research IDs carry', () => {
     expect(researchBillKey('ky-hb1-2027')).toBe('KY:HB1:2027');
+  });
+
+  it('keeps the special-session marker', () => {
+    expect(researchBillKey('ky-hb1-2027s1')).toBe('KY:HB1:2027S1');
+    expect(researchBillKey('ky-hb1-2027s')).toBe('KY:HB1:2027S');
+    expect(researchBillKey('tx-hb1-2027s2')).not.toBe(researchBillKey('tx-hb1-2027'));
   });
 
   it('reads a year before 2027 as part of the bill name', () => {
@@ -52,9 +61,22 @@ describe('parseResearchId', () => {
       state: 'KY',
       billParts: ['hb1'],
       sessionYear: 2027,
+      sessionSuffix: '2027',
     });
     expect(parseResearchId('ky-hb1-2099').sessionYear).toBe(2099);
     expect(parseResearchId('va-hb979').sessionYear).toBeNull();
+    expect(parseResearchId('va-hb979').sessionSuffix).toBeNull();
+  });
+
+  it('reads a special-session marker back from the suffix', () => {
+    expect(parseResearchId('ky-hb1-2027s1')).toEqual({
+      state: 'KY',
+      billParts: ['hb1'],
+      sessionYear: 2027,
+      sessionSuffix: '2027s1',
+    });
+    expect(parseResearchId('nv-ab1-2027s37').sessionSuffix).toBe('2027s37');
+    expect(parseResearchId('ky-hb1-2027s').sessionSuffix).toBe('2027s');
   });
 
   it('reads a trailing number as a session year only from 2027 to 2099', () => {
@@ -62,9 +84,92 @@ describe('parseResearchId', () => {
       state: 'CO',
       billParts: ['hb26', '1062'],
       sessionYear: null,
+      sessionSuffix: null,
     });
     expect(parseResearchId('ga-hb463-2026').sessionYear).toBeNull();
     expect(parseResearchId('ky-hb1-2100').sessionYear).toBeNull();
+    // A marker on a year before 2027 is part of the bill name, as the year is
+    expect(parseResearchId('ky-hb1-2026s1')).toEqual({
+      state: 'KY',
+      billParts: ['hb1', '2026s1'],
+      sessionYear: null,
+      sessionSuffix: null,
+    });
+  });
+});
+
+describe('billKey', () => {
+  it('adds the session from 2027 on, with any special-session marker', () => {
+    expect(billKey('KY', 'HB 1', '2027s1')).toBe('KY:HB1:2027S1');
+    expect(billKey('KY', 'HB 1', '2027')).toBe('KY:HB1:2027');
+    expect(billKey('KY', 'HB 1', 2027)).toBe('KY:HB1:2027');
+    expect(billKey('KY', 'HB 1', '2026s1')).toBe('KY:HB1');
+    expect(billKey('KY', 'HB 1', null)).toBe('KY:HB1');
+  });
+});
+
+// The same table is in scripts/test_bill_identity.py (test_special_session).
+describe('specialSession', () => {
+  it.each([
+    ['2027S1', 'KY', 's1'],
+    ['2027s2', 'AL', 's2'],
+    ['901', 'TX', 's1'],
+    ['902', 'TX', 's2'],
+    ['2027 First Special Session', 'TX', 's1'],
+    ['2027 Second Special Session', 'TX', 's2'],
+    ['2027 1st Special Session', 'LA', 's1'],
+    ['2027, 2nd Extraordinary Session', 'MO', 's2'],
+    ['90th Legislature 1st Called Session', 'TX', 's1'],
+    ['58th-1st-special', 'AZ', 's1'],
+    ['20272028 Special Session 1', 'CA', 's1'],
+    ['2027-2028 Special Session #2', 'PA', 's2'],
+    ['2027Special37', 'NV', 's37'],
+    ['115S1', 'TN', 's1'],
+    ['70S1', 'ND', 's1'],
+    ['2027ss1', 'IN', 's1'],
+    ['2027SS2', 'OK', 's2'],
+    ['20271E', 'MS', 's1'],
+    ['20272S', 'WV', 's2'],
+    ['2027E1', 'NC', 's1'],
+    // A special session whose label gives no number
+    ['2027 Special Session', 'OR', 's'],
+    ['2027SS', 'KY', 's'],
+    ['2027_ss', 'GA', 's'],
+    ['2027S', 'NM', 's'],
+    ['2027s', 'SD', 's'],
+    ['2027spcl', 'ID', 's'],
+    // Regular sessions
+    ['90', 'TX', null],
+    ['2027RS', 'KY', null],
+    ['2027rs', 'AL', null],
+    ['2027', 'VA', null],
+    ['2027_28', 'GA', null],
+    ['2027 Regular Session', 'OR', null],
+    ['58th-1st-regular', 'AZ', null],
+    ['20272028', 'CA', null],
+    ['104th Legislature', 'MI', null],
+    ['2027A', 'CO', null],
+    ['891', 'MI', null],
+    ['', 'GA', null],
+    [null, 'GA', null],
+  ])('reads %j in %s as %s', (label, state, marker) => {
+    expect(specialSession(label, state)).toBe(marker);
+  });
+});
+
+describe('sessionSuffix', () => {
+  it.each([
+    ['2027RS', 'KY', '2027'],
+    ['2027S1', 'KY', '2027s1'],
+    ['901', 'TX', '2027s1'],
+    ['2027SS', 'KY', '2027s'],
+    ['2027S1', 'VA', '2027s1'],
+    ['2027', 'VA', null],
+    ['2026S1', 'AR', null],
+    ['891', 'TX', null],
+    [null, 'GA', null],
+  ])('gives %j in %s the suffix %s', (label, state, suffix) => {
+    expect(sessionSuffix(label, state)).toBe(suffix);
   });
 });
 
@@ -96,6 +201,10 @@ describe('sessionStartYear', () => {
     ['891', 'TX', 2025],
     ['901', 'TX', 2027],
     ['890', 'TX', null],
+    // Special sessions
+    ['20271E', 'MS', 2027],
+    ['2027S1', 'VA', 2027],
+    ['2028S1', 'WI', 2028],
     // An ordinal far from the state's anchor is not a legislature
     ['891', 'MI', null],
     ['119', '', null],
@@ -125,6 +234,25 @@ describe('processedBillKey', () => {
 
   it('keys a row with no session label as a pre-2027 bill', () => {
     expect(processedBillKey({ state: 'GA', bill_number: 'HB 1', session_name: null })).toBe('GA:HB1');
+  });
+
+  it('adds the special-session marker, matching the research ID key', () => {
+    // research IDs from bill_identity.research_id for the same rows
+    for (const [state, session, id] of [
+      ['KY', '2027S1', 'ky-hb1-2027s1'],
+      ['TX', '901', 'tx-hb1-2027s1'],
+      ['TX', '902', 'tx-hb1-2027s2'],
+      ['TX', '2027 First Special Session', 'tx-hb1-2027s1'],
+      ['KY', '2027SS', 'ky-hb1-2027s'],
+      ['MS', '20271E', 'ms-hb1-2027s1'],
+    ]) {
+      expect(processedBillKey({ state, bill_number: 'HB 1', session_name: session })).toBe(researchBillKey(id));
+    }
+    expect(processedBillKey({ state: 'KY', bill_number: 'HB 1', session_name: '2027S1' })).toBe('KY:HB1:2027S1');
+  });
+
+  it('keeps special sessions before 2027 on the unsuffixed key', () => {
+    expect(processedBillKey({ state: 'AR', bill_number: 'HB 1001', session_name: '2026S1' })).toBe('AR:HB1001');
   });
 });
 
@@ -164,6 +292,28 @@ describe('matching processed bills to research across sessions', () => {
     ]);
     expect(findBillResearch(index, kyHb1In2026)).toBeNull();
     expect(findBillResearch(index, kyHb1In2027)).toBeNull();
+  });
+
+  it('never matches a special-session bill to the regular-session analysis', () => {
+    for (const [state, regularLabel, specialLabel, regularId, specialId] of [
+      ['KY', '2027RS', '2027S1', 'ky-hb1-2027', 'ky-hb1-2027s1'],
+      ['TX', '90', '901', 'tx-hb1-2027', 'tx-hb1-2027s1'],
+      ['TX', '90', '2027 First Special Session', 'tx-hb1-2027', 'tx-hb1-2027s1'],
+    ]) {
+      const regular = { bill_id: 301, state, bill_number: 'HB 1', session_name: regularLabel };
+      const special = { bill_id: 302, state, bill_number: 'HB 1', session_name: specialLabel };
+      const onlyRegular = indexBillResearch([bill(regularId)]);
+      expect(findBillResearch(onlyRegular, regular)?.id).toBe(regularId);
+      expect(findBillResearch(onlyRegular, special)).toBeNull();
+      const onlySpecial = indexBillResearch([bill(specialId)]);
+      expect(findBillResearch(onlySpecial, special)?.id).toBe(specialId);
+      expect(findBillResearch(onlySpecial, regular)).toBeNull();
+      for (const research of [[bill(regularId), bill(specialId)], [bill(specialId), bill(regularId)]]) {
+        const index = indexBillResearch(research);
+        expect(findBillResearch(index, regular)?.id).toBe(regularId);
+        expect(findBillResearch(index, special)?.id).toBe(specialId);
+      }
+    }
   });
 
   it("gives each research item its own session's bill metadata", () => {

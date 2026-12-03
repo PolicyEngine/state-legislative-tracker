@@ -40,7 +40,8 @@ query = supabase.table("processed_bills") \
 result = query.order("state, bill_number").execute()
 
 # Filter out already-encoded bills: the bill_id FK, or the session-aware
-# research ID ("ga-sb168" before 2027, "va-hb979-2027" from 2027 on)
+# research ID ("ga-sb168" before 2027, "ky-hb1-2027" from 2027 on, and
+# "ky-hb1-2027s1" for a bill from the 2027 first special session)
 import sys
 sys.path.insert(0, "scripts")
 from bill_identity import is_encoded
