@@ -163,16 +163,28 @@ def research_id(state, bill_number, session_name=None):
     return base
 
 
+def research_id_key(rid):
+    """A research ID with leading zeros dropped from the bill number, so
+    "ct-sb00078" and "ct-sb78" (or "ut-sb0060" and "ut-sb60") compare equal.
+    Processed bills keep the source's padding (LegiScan's "SB00078"), while
+    research IDs were written by hand without it."""
+    return re.sub(r"(?<=-[a-z])([a-z]*)0+(?=\d)", r"\1", (rid or "").lower())
+
+
 def is_encoded(bill, encoded_bill_ids, encoded_research_ids):
     """Whether a processed bill already has a research entry.
 
     A research row that names the bill's ID matches exactly; otherwise the
-    bill's session-aware research ID must exist.
+    bill's session-aware research ID must exist, compared without leading
+    zeros in the bill number.
     """
     if bill.get("bill_id") in encoded_bill_ids:
         return True
     rid = research_id(bill["state"], bill["bill_number"], bill.get("session_name"))
-    return rid in encoded_research_ids
+    if rid in encoded_research_ids:
+        return True
+    key = research_id_key(rid)
+    return any(research_id_key(r) == key for r in encoded_research_ids)
 
 
 class ProcessedBills:
