@@ -319,14 +319,14 @@ def test_retriage_compares_links_before_fetching(monkeypatch):
 
     monkeypatch.setattr(auto_triage, "fetch_bill_text", fetch)
     db = FakeDB({"processed_bills": retriage_rows(), "research": []})
-    changed, moved = auto_triage.fetch_changed_bills(db)
+    changed, moved, failed = auto_triage.fetch_changed_bills(db)
     # Only changed links are read, highest priority first.
     assert fetched == ["https://ga.gov/hb3/v1.pdf", "https://ga.gov/hb5/v2.pdf", "https://ga.gov/hb1/v2.pdf"]
     assert [b["bill_id"] for b, _ in changed] == [3, 1]
     assert [b["bill_id"] for b in moved] == [5]
     # The fetch cap holds however many links changed.
     fetched.clear()
-    changed, moved = auto_triage.fetch_changed_bills(db, max_fetches=1)
+    changed, moved, failed = auto_triage.fetch_changed_bills(db, max_fetches=1)
     assert fetched == ["https://ga.gov/hb3/v1.pdf"]
 
 
@@ -334,7 +334,7 @@ def test_retriage_records_a_new_link_to_the_same_text(monkeypatch):
     db = FakeDB({"processed_bills": retriage_rows(), "research": []})
     monkeypatch.setattr(auto_triage, "create_client", lambda url, key: db)
     monkeypatch.setattr(auto_triage, "Anthropic", lambda api_key: None)
-    monkeypatch.setattr(auto_triage, "fetch_changed_bills", lambda supabase, max_fetches, state: ([], [retriage_rows()[4]]))
+    monkeypatch.setattr(auto_triage, "fetch_changed_bills", lambda supabase, max_fetches, state: ([], [retriage_rows()[4]], []))
     for var in ("SUPABASE_URL", "SUPABASE_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.setenv(var, "x")
     monkeypatch.setattr(sys, "argv", ["auto_triage.py", "--retriage-changed", "--dry-run"])
@@ -347,6 +347,87 @@ def test_retriage_records_a_new_link_to_the_same_text(monkeypatch):
     assert update["priority_signals"]["breadth"] == "targeted"
     assert db.update_filters == [{"bill_id": 5}]
 
+
+
+def apply_updates(db):
+    """Write the recorded priority_signals updates back to the rows, as the
+    database would between runs."""
+    by_id = {r["bill_id"]: r for r in db.rows["processed_bills"]}
+    for data, where in zip(db.updates, db.update_filters):
+        by_id[where["bill_id"]].update(data)
+    db.updates.clear()
+    db.update_filters.clear()
+
+
+def test_a_text_that_cannot_be_read_stops_holding_a_retriage_slot(monkeypatch):
+    # 40 bills with a new link, the first 30 by priority unreadable (a PDF
+    # over the cap, a page with no bill text). Each failed link is tried on
+    # RETRIAGE_FETCH_TRIES runs, then skipped, so the other 10 get read.
+    def row(i, readable):
+        return {"bill_id": i, "state": "GA", "bill_number": f"HB {i}", "title": "t",
+                "confidence_score": 70, "priority_score": 100 - i,
+                "bill_text_url": f"https://ga.gov/{'ok' if readable else 'bad'}{i}/v2.pdf",
+                "bill_text_sha256": "old",
+                "priority_signals": stored_signals(text_url=f"https://ga.gov/{i}/v1.pdf")}
+
+    db = FakeDB({"processed_bills": [row(i, readable=i >= 30) for i in range(40)], "research": []})
+    fetched = []
+
+    def fetch(url, session=None):
+        fetched.append(url)
+        return None if "/bad" in url else {"text": url, "sha256": "new", "source": "bill_text"}
+
+    monkeypatch.setattr(auto_triage, "fetch_bill_text", fetch)
+    reads = []
+    for _ in range(3):
+        fetched.clear()
+        changed, moved, failed = auto_triage.fetch_changed_bills(db, max_fetches=30)
+        for bill in failed:
+            auto_triage.record_fetch_failure(db, bill)
+        apply_updates(db)
+        reads.append((len(fetched), len(changed), len(failed)))
+    assert auto_triage.RETRIAGE_FETCH_TRIES == 2
+    # Runs 1 and 2 retry the 30 unreadable links; run 3 reads the other 10.
+    assert reads == [(30, 0, 30), (30, 0, 30), (10, 10, 0)]
+    first = db.rows["processed_bills"][0]["priority_signals"]
+    assert first["text_fetch_failed"] == {"url": "https://ga.gov/bad0/v2.pdf", "tries": 2}
+    # The score's own link is kept.
+    assert first["text_url"] == "https://ga.gov/0/v1.pdf"
+
+    # A later version of a skipped bill is tried again.
+    db.rows["processed_bills"][0]["bill_text_url"] = "https://ga.gov/ok0/v3.pdf"
+    fetched.clear()
+    changed, _, _ = auto_triage.fetch_changed_bills(db, max_fetches=30)
+    assert [b["bill_id"] for b, _ in changed][0] == 0
+
+
+def test_retriage_records_failed_reads_except_in_a_dry_run(monkeypatch):
+    db = FakeDB({"processed_bills": retriage_rows(), "research": []})
+    monkeypatch.setattr(auto_triage, "create_client", lambda url, key: db)
+    monkeypatch.setattr(auto_triage, "Anthropic", lambda api_key: None)
+    bill = retriage_rows()[0]
+    monkeypatch.setattr(auto_triage, "fetch_changed_bills", lambda supabase, max_fetches, state: ([], [], [bill]))
+    for var in ("SUPABASE_URL", "SUPABASE_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(var, "x")
+    monkeypatch.setattr(sys, "argv", ["auto_triage.py", "--retriage-changed", "--dry-run"])
+    assert auto_triage.main() == 0
+    assert db.updates == []
+    monkeypatch.setattr(sys, "argv", ["auto_triage.py", "--retriage-changed"])
+    assert auto_triage.main() == 0
+    (update,) = db.updates
+    assert update["priority_signals"]["text_fetch_failed"] == {"url": "https://ga.gov/hb1/v2.pdf", "tries": 1}
+    assert update["priority_signals"]["text_url"] == "https://ga.gov/hb1/v1.pdf"
+
+
+def test_a_new_link_to_the_same_text_clears_a_failed_read():
+    signals = stored_signals(text_url="https://ga.gov/hb5/v1.pdf",
+                             text_fetch_failed={"url": "https://ga.gov/hb5/v2.pdf", "tries": 1})
+    db = FakeDB({"processed_bills": [], "research": []})
+    auto_triage.record_text_url(db, {"bill_id": 5, "bill_text_url": "https://ga.gov/hb5/v2.pdf",
+                                     "priority_signals": signals})
+    (update,) = db.updates
+    assert "text_fetch_failed" not in update["priority_signals"]
+    assert update["priority_signals"]["text_url"] == "https://ga.gov/hb5/v2.pdf"
 
 def test_issue_body_review_band():
     rows = [
