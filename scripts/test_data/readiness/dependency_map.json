@@ -1,0 +1,894 @@
+{
+ "generatedAt": "2026-10-15T19:02:32+00:00",
+ "model": {
+  "package": "policyengine-us",
+  "version": "2.2.1",
+  "coreVersion": "3.33.4",
+  "dataset": "us_multi_year_2024_2035",
+  "households": 2000,
+  "year": 2026
+ },
+ "readers": {
+  "gov.contrib.states.co.progressive_income_tax.in_effect": [
+   "co_income_tax_before_non_refundable_credits"
+  ],
+  "gov.contrib.states.mi.surtax.in_effect": [
+   "mi_surtax"
+  ],
+  "gov.contrib.states.mi.surtax.rate.joint": [
+   "mi_surtax"
+  ],
+  "gov.contrib.states.mi.surtax.rate.single": [
+   "mi_surtax"
+  ],
+  "gov.states.al.tax.income.rates.head_of_household": [
+   "al_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.al.tax.income.rates.joint": [
+   "al_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.al.tax.income.rates.separate": [
+   "al_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.al.tax.income.rates.single": [
+   "al_income_tax_before_non_refundable_credits",
+   "al_withheld_income_tax"
+  ],
+  "gov.states.al.tax.income.rates.surviving_spouse": [
+   "al_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.ar.tax.income.rates.low_income_tax_tables.head_of_household.no_or_one_dependent": [
+   "ar_low_income_tax_joint"
+  ],
+  "gov.states.ar.tax.income.rates.low_income_tax_tables.head_of_household.two_or_more_dependents": [
+   "ar_low_income_tax_joint"
+  ],
+  "gov.states.ar.tax.income.rates.low_income_tax_tables.joint.no_or_one_dependent": [
+   "ar_low_income_tax_joint"
+  ],
+  "gov.states.ar.tax.income.rates.low_income_tax_tables.joint.two_or_more_dependents": [
+   "ar_low_income_tax_joint"
+  ],
+  "gov.states.ar.tax.income.rates.low_income_tax_tables.single": [
+   "ar_low_income_tax_joint"
+  ],
+  "gov.states.ar.tax.income.rates.low_income_tax_tables.surviving_spouse.no_or_one_dependent": [
+   "ar_low_income_tax_joint"
+  ],
+  "gov.states.ar.tax.income.rates.low_income_tax_tables.surviving_spouse.two_or_more_dependents": [
+   "ar_low_income_tax_joint"
+  ],
+  "gov.states.ar.tax.income.rates.main.rate": [
+   "ar_income_tax_before_non_refundable_credits_indiv",
+   "ar_income_tax_before_non_refundable_credits_joint",
+   "ar_uses_low_income_tax_tables",
+   "ar_withheld_income_tax"
+  ],
+  "gov.states.ar.tax.income.rates.main.reduction": [
+   "ar_income_tax_before_non_refundable_credits_indiv",
+   "ar_income_tax_before_non_refundable_credits_joint",
+   "ar_uses_low_income_tax_tables"
+  ],
+  "gov.states.az.tax.income.main.head_of_household": [
+   "az_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.az.tax.income.main.joint": [
+   "az_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.az.tax.income.main.separate": [
+   "az_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.az.tax.income.main.single": [
+   "az_income_tax_before_non_refundable_credits",
+   "az_withheld_income_tax"
+  ],
+  "gov.states.ca.tax.income.rates.head_of_household": [
+   "ca_income_tax_before_credits"
+  ],
+  "gov.states.ca.tax.income.rates.joint": [
+   "ca_income_tax_before_credits"
+  ],
+  "gov.states.ca.tax.income.rates.separate": [
+   "ca_income_tax_before_credits"
+  ],
+  "gov.states.ca.tax.income.rates.single": [
+   "ca_income_tax_before_credits",
+   "ca_withheld_income_tax"
+  ],
+  "gov.states.ca.tax.income.rates.surviving_spouse": [
+   "ca_income_tax_before_credits"
+  ],
+  "gov.states.co.tax.income.rate": [
+   "co_income_tax_before_non_refundable_credits",
+   "co_withheld_income_tax"
+  ],
+  "gov.states.ct.tax.income.rates.head_of_household": [
+   "ct_income_tax_after_personal_credits"
+  ],
+  "gov.states.ct.tax.income.rates.joint": [
+   "ct_income_tax_after_personal_credits"
+  ],
+  "gov.states.ct.tax.income.rates.separate": [
+   "ct_income_tax_after_personal_credits"
+  ],
+  "gov.states.ct.tax.income.rates.single": [
+   "ct_income_tax_after_personal_credits",
+   "ct_withheld_income_tax"
+  ],
+  "gov.states.ct.tax.income.rates.surviving_spouse": [
+   "ct_income_tax_after_personal_credits"
+  ],
+  "gov.states.dc.tax.income.rates": [
+   "dc_deduction_indiv",
+   "dc_income_tax_before_credits_indiv",
+   "dc_income_tax_before_credits_joint",
+   "dc_withheld_income_tax"
+  ],
+  "gov.states.de.tax.income.rate": [
+   "de_income_tax_before_non_refundable_credits_indv",
+   "de_income_tax_before_non_refundable_credits_joint",
+   "de_withheld_income_tax"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.military_retirement.additional.amount": [
+   "ga_military_retirement_exclusion_person"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.military_retirement.additional.earned_income_threshold": [
+   "ga_military_retirement_exclusion_person"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.military_retirement.age_limit": [
+   "ga_military_retirement_exclusion_eligible_person"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.military_retirement.base": [
+   "ga_military_retirement_exclusion_person"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.retirement.age_threshold.older": [
+   "ga_retirement_exclusion_person"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.retirement.age_threshold.younger": [
+   "ga_retirement_exclusion_eligible_person"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.retirement.cap.earned_income": [
+   "ga_retirement_exclusion_countable_earned_income"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.retirement.cap.older": [
+   "ga_retirement_exclusion_person"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.retirement.cap.younger": [
+   "ga_retirement_exclusion_person"
+  ],
+  "gov.states.ga.tax.income.agi.exclusions.retirement.sources": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "gov.states.ga.tax.income.main.flat_applies": [
+   "ga_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.ga.tax.income.main.flat_rate": [
+   "ga_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.ga.tax.income.main.single": [
+   "ga_withheld_income_tax"
+  ],
+  "gov.states.hi.tax.income.rates.head_of_household": [
+   "hi_alternative_tax_on_capital_gains",
+   "hi_income_tax_before_non_refundable_credits",
+   "hi_taxable_income_for_alternative_tax"
+  ],
+  "gov.states.hi.tax.income.rates.joint": [
+   "hi_alternative_tax_on_capital_gains",
+   "hi_income_tax_before_non_refundable_credits",
+   "hi_taxable_income_for_alternative_tax"
+  ],
+  "gov.states.hi.tax.income.rates.separate": [
+   "hi_alternative_tax_on_capital_gains",
+   "hi_income_tax_before_non_refundable_credits",
+   "hi_taxable_income_for_alternative_tax"
+  ],
+  "gov.states.hi.tax.income.rates.single": [
+   "hi_alternative_tax_on_capital_gains",
+   "hi_income_tax_before_non_refundable_credits",
+   "hi_taxable_income_for_alternative_tax",
+   "hi_withheld_income_tax"
+  ],
+  "gov.states.hi.tax.income.rates.surviving_spouse": [
+   "hi_alternative_tax_on_capital_gains",
+   "hi_income_tax_before_non_refundable_credits",
+   "hi_taxable_income_for_alternative_tax"
+  ],
+  "gov.states.ia.tax.income.rates.by_filing_status.active": [
+   "ia_regular_tax_indiv",
+   "ia_regular_tax_joint",
+   "ia_withheld_income_tax"
+  ],
+  "gov.states.ia.tax.income.rates.by_filing_status.joint": [
+   "ia_regular_tax_consolidated",
+   "ia_regular_tax_indiv",
+   "ia_regular_tax_joint"
+  ],
+  "gov.states.ia.tax.income.rates.by_filing_status.other": [
+   "ia_regular_tax_consolidated",
+   "ia_regular_tax_indiv",
+   "ia_regular_tax_joint",
+   "ia_withheld_income_tax"
+  ],
+  "gov.states.id.tax.income.main.head_of_household": [
+   "id_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.id.tax.income.main.joint": [
+   "id_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.id.tax.income.main.separate": [
+   "id_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.id.tax.income.main.single": [
+   "id_income_tax_before_non_refundable_credits",
+   "id_withheld_income_tax"
+  ],
+  "gov.states.id.tax.income.main.surviving_spouse": [
+   "id_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.il.tax.income.rate": [
+   "il_income_tax_before_non_refundable_credits",
+   "il_withheld_income_tax"
+  ],
+  "gov.states.in.tax.income.agi_rate": [
+   "in_agi_tax",
+   "in_withheld_income_tax"
+  ],
+  "gov.states.in.tax.income.county_rates": [
+   "in_county_tax"
+  ],
+  "gov.states.ks.tax.income.rates.agi_zero_tax_threshold": [
+   "ks_income_tax_before_credits"
+  ],
+  "gov.states.ks.tax.income.rates.joint": [
+   "ks_income_tax_before_credits"
+  ],
+  "gov.states.ks.tax.income.rates.other": [
+   "ks_income_tax_before_credits",
+   "ks_withheld_income_tax"
+  ],
+  "gov.states.ks.tax.income.rates.zero_tax_threshold": [
+   "ks_income_tax_before_credits"
+  ],
+  "gov.states.ky.tax.income.rate": [
+   "ky_income_tax_before_non_refundable_credits_indiv",
+   "ky_income_tax_before_non_refundable_credits_joint",
+   "ky_withheld_income_tax"
+  ],
+  "gov.states.la.tax.income.main.flat.applies": [
+   "la_income_tax_before_non_refundable_credits",
+   "la_withheld_income_tax"
+  ],
+  "gov.states.la.tax.income.main.flat.rate": [
+   "la_income_tax_before_non_refundable_credits",
+   "la_withheld_income_tax"
+  ],
+  "gov.states.ma.tax.income.rates.additional": [
+   "ma_income_tax_before_credits"
+  ],
+  "gov.states.ma.tax.income.rates.part_a.capital_gains": [
+   "ma_income_tax_before_credits"
+  ],
+  "gov.states.ma.tax.income.rates.part_a.dividends": [
+   "ma_income_tax_before_credits"
+  ],
+  "gov.states.ma.tax.income.rates.part_b": [
+   "ma_income_tax_before_credits",
+   "ma_withheld_income_tax"
+  ],
+  "gov.states.ma.tax.income.rates.part_c": [
+   "ma_income_tax_before_credits"
+  ],
+  "gov.states.md.tax.income.rates.head_of_household": [
+   "md_income_tax_before_credits"
+  ],
+  "gov.states.md.tax.income.rates.joint": [
+   "md_income_tax_before_credits"
+  ],
+  "gov.states.md.tax.income.rates.separate": [
+   "md_income_tax_before_credits"
+  ],
+  "gov.states.md.tax.income.rates.single": [
+   "md_income_tax_before_credits",
+   "md_withheld_income_tax"
+  ],
+  "gov.states.md.tax.income.rates.surviving_spouse": [
+   "md_income_tax_before_credits"
+  ],
+  "gov.states.me.tax.income.main.head_of_household": [
+   "me_income_tax_before_credits"
+  ],
+  "gov.states.me.tax.income.main.joint": [
+   "me_income_tax_before_credits"
+  ],
+  "gov.states.me.tax.income.main.separate": [
+   "me_income_tax_before_credits"
+  ],
+  "gov.states.me.tax.income.main.single": [
+   "me_income_tax_before_credits",
+   "me_withheld_income_tax"
+  ],
+  "gov.states.me.tax.income.main.surviving_spouse": [
+   "me_income_tax_before_credits"
+  ],
+  "gov.states.mi.tax.income.rate": [
+   "mi_income_tax_before_non_refundable_credits",
+   "mi_withheld_income_tax"
+  ],
+  "gov.states.mn.tax.income.rates.head_of_household": [
+   "mn_basic_tax"
+  ],
+  "gov.states.mn.tax.income.rates.joint": [
+   "mn_basic_tax"
+  ],
+  "gov.states.mn.tax.income.rates.separate": [
+   "mn_basic_tax"
+  ],
+  "gov.states.mn.tax.income.rates.single": [
+   "mn_basic_tax",
+   "mn_marriage_credit",
+   "mn_withheld_income_tax"
+  ],
+  "gov.states.mn.tax.income.rates.surviving_spouse": [
+   "mn_basic_tax"
+  ],
+  "gov.states.mo.tax.income.rates": [
+   "mo_income_tax_before_credits",
+   "mo_withheld_income_tax"
+  ],
+  "gov.states.ms.tax.income.rate": [
+   "ms_income_tax_before_credits_indiv",
+   "ms_income_tax_before_credits_joint",
+   "ms_prorate_fraction",
+   "ms_withheld_income_tax"
+  ],
+  "gov.states.mt.tax.income.main.capital_gains.in_effect": [
+   "mt_capital_gains_tax_joint",
+   "mt_regular_income_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.capital_gains.rates.head_of_household": [
+   "mt_capital_gains_tax_applicable_threshold_joint",
+   "mt_capital_gains_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.capital_gains.rates.joint": [
+   "mt_capital_gains_tax_applicable_threshold_joint",
+   "mt_capital_gains_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.capital_gains.rates.separate": [
+   "mt_capital_gains_tax_applicable_threshold_joint",
+   "mt_capital_gains_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.capital_gains.rates.single": [
+   "mt_capital_gains_tax_applicable_threshold_joint",
+   "mt_capital_gains_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.capital_gains.rates.surviving_spouse": [
+   "mt_capital_gains_tax_applicable_threshold_joint",
+   "mt_capital_gains_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.head_of_household": [
+   "mt_regular_income_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.joint": [
+   "mt_regular_income_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.separate": [
+   "mt_regular_income_tax_joint"
+  ],
+  "gov.states.mt.tax.income.main.single": [
+   "mt_regular_income_tax_joint",
+   "mt_withheld_income_tax"
+  ],
+  "gov.states.mt.tax.income.main.surviving_spouse": [
+   "mt_regular_income_tax_joint"
+  ],
+  "gov.states.nc.tax.income.rate": [
+   "nc_income_tax_before_credits",
+   "nc_withheld_income_tax"
+  ],
+  "gov.states.nd.tax.income.rates.head_of_household": [
+   "nd_income_tax_before_credits"
+  ],
+  "gov.states.nd.tax.income.rates.joint": [
+   "nd_income_tax_before_credits"
+  ],
+  "gov.states.nd.tax.income.rates.separate": [
+   "nd_income_tax_before_credits"
+  ],
+  "gov.states.nd.tax.income.rates.single": [
+   "nd_income_tax_before_credits",
+   "nd_mpc",
+   "nd_withheld_income_tax"
+  ],
+  "gov.states.nd.tax.income.rates.surviving_spouse": [
+   "nd_income_tax_before_credits"
+  ],
+  "gov.states.ne.tax.income.rates.head_of_household": [
+   "ne_income_tax_before_credits"
+  ],
+  "gov.states.ne.tax.income.rates.joint": [
+   "ne_income_tax_before_credits"
+  ],
+  "gov.states.ne.tax.income.rates.separate": [
+   "ne_income_tax_before_credits"
+  ],
+  "gov.states.ne.tax.income.rates.single": [
+   "ne_income_tax_before_credits",
+   "ne_withheld_income_tax"
+  ],
+  "gov.states.ne.tax.income.rates.surviving_spouse": [
+   "ne_income_tax_before_credits"
+  ],
+  "gov.states.nj.tax.income.main.head_of_household": [
+   "nj_main_income_tax",
+   "nj_taking_property_tax_deduction"
+  ],
+  "gov.states.nj.tax.income.main.joint": [
+   "nj_main_income_tax",
+   "nj_taking_property_tax_deduction"
+  ],
+  "gov.states.nj.tax.income.main.separate": [
+   "nj_main_income_tax",
+   "nj_taking_property_tax_deduction"
+  ],
+  "gov.states.nj.tax.income.main.single": [
+   "nj_main_income_tax",
+   "nj_taking_property_tax_deduction",
+   "nj_withheld_income_tax"
+  ],
+  "gov.states.nj.tax.income.main.surviving_spouse": [
+   "nj_main_income_tax",
+   "nj_taking_property_tax_deduction"
+  ],
+  "gov.states.nm.tax.income.main.head_of_household": [
+   "nm_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.nm.tax.income.main.joint": [
+   "nm_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.nm.tax.income.main.separate": [
+   "nm_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.nm.tax.income.main.single": [
+   "nm_income_tax_before_non_refundable_credits",
+   "nm_withheld_income_tax"
+  ],
+  "gov.states.nm.tax.income.main.surviving_spouse": [
+   "nm_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.ny.tax.income.main.head_of_household": [
+   "ny_main_income_tax",
+   "ny_supplemental_tax"
+  ],
+  "gov.states.ny.tax.income.main.joint": [
+   "ny_main_income_tax",
+   "ny_supplemental_tax"
+  ],
+  "gov.states.ny.tax.income.main.separate": [
+   "ny_main_income_tax",
+   "ny_supplemental_tax"
+  ],
+  "gov.states.ny.tax.income.main.single": [
+   "ny_main_income_tax",
+   "ny_supplemental_tax",
+   "ny_withheld_income_tax"
+  ],
+  "gov.states.ny.tax.income.main.surviving_spouse": [
+   "ny_main_income_tax",
+   "ny_supplemental_tax"
+  ],
+  "gov.states.oh.tax.income.rates": [
+   "oh_income_tax_before_non_refundable_credits",
+   "oh_withheld_income_tax"
+  ],
+  "gov.states.ok.tax.income.rates.head_of_household": [
+   "ok_income_tax_before_credits"
+  ],
+  "gov.states.ok.tax.income.rates.joint": [
+   "ok_income_tax_before_credits"
+  ],
+  "gov.states.ok.tax.income.rates.separate": [
+   "ok_income_tax_before_credits"
+  ],
+  "gov.states.ok.tax.income.rates.single": [
+   "ok_income_tax_before_credits",
+   "ok_withheld_income_tax"
+  ],
+  "gov.states.ok.tax.income.rates.surviving_spouse": [
+   "ok_income_tax_before_credits"
+  ],
+  "gov.states.or.tax.income.rates.head_of_household": [
+   "or_income_tax_before_credits"
+  ],
+  "gov.states.or.tax.income.rates.joint": [
+   "or_income_tax_before_credits"
+  ],
+  "gov.states.or.tax.income.rates.separate": [
+   "or_income_tax_before_credits"
+  ],
+  "gov.states.or.tax.income.rates.single": [
+   "or_income_tax_before_credits",
+   "or_withheld_income_tax"
+  ],
+  "gov.states.or.tax.income.rates.surviving_spouse": [
+   "or_income_tax_before_credits"
+  ],
+  "gov.states.pa.tax.income.rate": [
+   "pa_income_tax_before_forgiveness",
+   "pa_withheld_income_tax"
+  ],
+  "gov.states.ri.tax.income.rate": [
+   "ri_income_tax_before_non_refundable_credits",
+   "ri_withheld_income_tax"
+  ],
+  "gov.states.sc.tax.income.rates": [
+   "sc_income_tax_before_non_refundable_credits",
+   "sc_withheld_income_tax"
+  ],
+  "gov.states.ut.tax.income.rate": [
+   "ut_income_tax_before_credits",
+   "ut_ss_benefits_credit_max",
+   "ut_withheld_income_tax"
+  ],
+  "gov.states.va.tax.income.rates": [
+   "va_income_tax_before_non_refundable_credits",
+   "va_spouse_tax_adjustment",
+   "va_withheld_income_tax"
+  ],
+  "gov.states.vt.tax.income.rates.amt": [
+   "vt_amt"
+  ],
+  "gov.states.vt.tax.income.rates.head_of_household": [
+   "vt_normal_income_tax"
+  ],
+  "gov.states.vt.tax.income.rates.joint": [
+   "vt_normal_income_tax"
+  ],
+  "gov.states.vt.tax.income.rates.separate": [
+   "vt_normal_income_tax"
+  ],
+  "gov.states.vt.tax.income.rates.single": [
+   "vt_normal_income_tax",
+   "vt_withheld_income_tax"
+  ],
+  "gov.states.vt.tax.income.rates.surviving_spouse": [
+   "vt_normal_income_tax"
+  ],
+  "gov.states.wi.tax.income.rates.head_of_household": [
+   "wi_income_tax_before_credits",
+   "wi_retirement_income_exclusion_tax"
+  ],
+  "gov.states.wi.tax.income.rates.joint": [
+   "wi_income_tax_before_credits",
+   "wi_retirement_income_exclusion_tax"
+  ],
+  "gov.states.wi.tax.income.rates.separate": [
+   "wi_income_tax_before_credits",
+   "wi_retirement_income_exclusion_tax"
+  ],
+  "gov.states.wi.tax.income.rates.single": [
+   "wi_income_tax_before_credits",
+   "wi_retirement_income_exclusion_tax",
+   "wi_withheld_income_tax"
+  ],
+  "gov.states.wv.tax.income.rates.head": [
+   "wv_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.wv.tax.income.rates.joint": [
+   "wv_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.wv.tax.income.rates.separate": [
+   "wv_income_tax_before_non_refundable_credits"
+  ],
+  "gov.states.wv.tax.income.rates.single": [
+   "wv_income_tax_before_non_refundable_credits",
+   "wv_withheld_income_tax"
+  ],
+  "gov.states.wv.tax.income.rates.surviving_spouse": [
+   "wv_income_tax_before_non_refundable_credits"
+  ]
+ },
+ "consumers": {
+  "GA": [
+   "ga_agi",
+   "ga_cdcc",
+   "ga_ctc",
+   "ga_income_tax_before_non_refundable_credits",
+   "ga_income_tax_before_refundable_credits",
+   "ga_itemizer_credit",
+   "ga_low_income_credit",
+   "ga_military_retirement_exclusion",
+   "ga_military_retirement_exclusion_eligible_person",
+   "ga_non_refundable_credits",
+   "ga_retirement_exclusion",
+   "ga_retirement_exclusion_countable_capital_gains",
+   "ga_retirement_exclusion_countable_earned_income",
+   "ga_retirement_exclusion_eligible_person",
+   "ga_retirement_income_exclusion_retirement_income",
+   "ga_subtractions",
+   "ga_surplus_tax_rebate",
+   "ga_taxable_income"
+  ],
+  "age": [
+   "ga_military_retirement_exclusion_eligible_person",
+   "ga_retirement_exclusion_eligible_person",
+   "ga_retirement_exclusion_person",
+   "is_child",
+   "is_tax_unit_head",
+   "is_tax_unit_spouse"
+  ],
+  "alimony_income": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "capital_gains": [
+   "loss_limited_net_capital_gains_person"
+  ],
+  "dividend_income": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "earned_income": [
+   "ga_military_retirement_exclusion_person",
+   "ga_retirement_exclusion_countable_earned_income"
+  ],
+  "employment_income": [
+   "earned_income"
+  ],
+  "employment_income_before_lsr": [
+   "employment_income",
+   "employment_income_behavioral_response"
+  ],
+  "employment_income_behavioral_response": [
+   "employment_income",
+   "self_employment_income_behavioral_response",
+   "sstb_self_employment_income_behavioral_response"
+  ],
+  "filing_status": [
+   "ga_surplus_tax_rebate",
+   "loss_limited_net_capital_gains"
+  ],
+  "ga_agi": [
+   "ga_taxable_income",
+   "taxsim_state_agi"
+  ],
+  "ga_cdcc": [
+   "ga_ctc",
+   "ga_itemizer_credit",
+   "ga_low_income_credit",
+   "ga_non_refundable_credits"
+  ],
+  "ga_ctc": [
+   "ga_itemizer_credit",
+   "ga_non_refundable_credits"
+  ],
+  "ga_income_tax_before_non_refundable_credits": [
+   "ga_cdcc",
+   "ga_ctc",
+   "ga_income_tax_before_refundable_credits",
+   "ga_itemizer_credit",
+   "ga_low_income_credit",
+   "ga_non_refundable_credits",
+   "ga_surplus_tax_rebate"
+  ],
+  "ga_itemizer_credit": [
+   "ga_non_refundable_credits"
+  ],
+  "ga_low_income_credit": [
+   "ga_ctc",
+   "ga_itemizer_credit",
+   "ga_non_refundable_credits"
+  ],
+  "ga_military_retirement_exclusion": [
+   "ga_subtractions"
+  ],
+  "ga_military_retirement_exclusion_eligible_person": [
+   "ga_military_retirement_exclusion_person"
+  ],
+  "ga_military_retirement_exclusion_person": [
+   "ga_military_retirement_exclusion"
+  ],
+  "ga_non_refundable_credits": [
+   "ga_income_tax_before_refundable_credits"
+  ],
+  "ga_retirement_exclusion": [
+   "ga_subtractions"
+  ],
+  "ga_retirement_exclusion_countable_capital_gains": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "ga_retirement_exclusion_countable_earned_income": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "ga_retirement_exclusion_eligible_person": [
+   "ga_retirement_exclusion_person"
+  ],
+  "ga_retirement_exclusion_person": [
+   "ga_retirement_exclusion"
+  ],
+  "ga_retirement_income_exclusion_retirement_income": [
+   "ga_retirement_exclusion_person"
+  ],
+  "ga_subtractions": [
+   "ga_agi"
+  ],
+  "ga_taxable_income": [
+   "ga_income_tax_before_non_refundable_credits",
+   "taxsim_state_taxable_income"
+  ],
+  "household_weight": [
+   "age",
+   "alimony_income",
+   "capital_gains",
+   "dividend_income",
+   "earned_income",
+   "employment_income",
+   "employment_income_before_lsr",
+   "ga_agi",
+   "ga_cdcc",
+   "ga_ctc",
+   "ga_income_tax_before_non_refundable_credits",
+   "ga_income_tax_before_refundable_credits",
+   "ga_itemizer_credit",
+   "ga_low_income_credit",
+   "ga_military_retirement_exclusion",
+   "ga_military_retirement_exclusion_eligible_person",
+   "ga_military_retirement_exclusion_person",
+   "ga_non_refundable_credits",
+   "ga_retirement_exclusion",
+   "ga_retirement_exclusion_countable_capital_gains",
+   "ga_retirement_exclusion_countable_earned_income",
+   "ga_retirement_exclusion_eligible_person",
+   "ga_retirement_exclusion_person",
+   "ga_retirement_income_exclusion_retirement_income",
+   "ga_subtractions",
+   "ga_surplus_tax_rebate",
+   "ga_taxable_income",
+   "interest_income",
+   "long_term_capital_gains",
+   "military_retirement_pay",
+   "net_capital_gains",
+   "non_qualified_dividend_income",
+   "ordinary_dividend_income",
+   "partnership_s_corp_income",
+   "qualified_dividend_income",
+   "rental_income",
+   "self_employment_income",
+   "self_employment_income_before_lsr",
+   "sstb_self_employment_income",
+   "sstb_self_employment_income_before_lsr",
+   "tax_exempt_interest_income",
+   "taxable_interest_income",
+   "taxable_pension_income",
+   "taxsim_state_taxable_income"
+  ],
+  "interest_income": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "is_child": [
+   "is_tax_unit_head",
+   "is_tax_unit_spouse"
+  ],
+  "is_disabled": [
+   "ga_retirement_exclusion_eligible_person"
+  ],
+  "is_separated": [
+   "filing_status",
+   "is_tax_unit_spouse"
+  ],
+  "is_tax_unit_head": [
+   "is_tax_unit_head_or_spouse",
+   "is_tax_unit_spouse"
+  ],
+  "is_tax_unit_head_or_spouse": [
+   "filing_status",
+   "ga_military_retirement_exclusion_eligible_person",
+   "ga_retirement_exclusion_eligible_person"
+  ],
+  "is_tax_unit_spouse": [
+   "is_tax_unit_head_or_spouse"
+  ],
+  "labor_supply_behavioral_response": [
+   "employment_income_behavioral_response",
+   "self_employment_income_behavioral_response",
+   "sstb_self_employment_income_behavioral_response"
+  ],
+  "long_term_capital_gains": [
+   "capital_gains",
+   "net_capital_gains"
+  ],
+  "loss_limited_net_capital_gains": [
+   "loss_limited_net_capital_gains_person"
+  ],
+  "loss_limited_net_capital_gains_person": [
+   "ga_retirement_exclusion_countable_capital_gains"
+  ],
+  "military_retirement_pay": [
+   "ga_military_retirement_exclusion_person"
+  ],
+  "net_capital_gains": [
+   "loss_limited_net_capital_gains"
+  ],
+  "non_qualified_dividend_income": [
+   "ordinary_dividend_income"
+  ],
+  "ordinary_dividend_income": [
+   "dividend_income"
+  ],
+  "partnership_income": [
+   "partnership_s_corp_income"
+  ],
+  "partnership_s_corp_income": [
+   "ga_retirement_exclusion_countable_earned_income"
+  ],
+  "qualified_dividend_income": [
+   "ordinary_dividend_income"
+  ],
+  "rental_income": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "s_corp_income": [
+   "partnership_s_corp_income"
+  ],
+  "self_employment_income": [
+   "earned_income"
+  ],
+  "self_employment_income_before_lsr": [
+   "employment_income_behavioral_response",
+   "self_employment_income",
+   "self_employment_income_behavioral_response",
+   "sstb_self_employment_income_behavioral_response"
+  ],
+  "self_employment_income_behavioral_response": [
+   "self_employment_income"
+  ],
+  "short_term_capital_gains": [
+   "capital_gains",
+   "net_capital_gains"
+  ],
+  "sstb_self_employment_income": [
+   "earned_income"
+  ],
+  "sstb_self_employment_income_before_lsr": [
+   "employment_income_behavioral_response",
+   "self_employment_income_behavioral_response",
+   "sstb_self_employment_income",
+   "sstb_self_employment_income_behavioral_response"
+  ],
+  "sstb_self_employment_income_behavioral_response": [
+   "sstb_self_employment_income"
+  ],
+  "state_code": [
+   "state_code_str"
+  ],
+  "state_code_str": [
+   "GA",
+   "taxsim_state_agi"
+  ],
+  "state_name": [
+   "state_code"
+  ],
+  "tax_exempt_interest_income": [
+   "interest_income"
+  ],
+  "taxable_interest_income": [
+   "interest_income"
+  ],
+  "taxable_ira_distributions": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "taxable_pension_income": [
+   "ga_retirement_income_exclusion_retirement_income"
+  ],
+  "taxable_private_pension_income": [
+   "taxable_pension_income"
+  ],
+  "taxable_public_pension_income": [
+   "taxable_pension_income"
+  ],
+  "taxsim_state_agi": [
+   "state_agi"
+  ],
+  "taxsim_state_taxable_income": [
+   "state_taxable_income"
+  ]
+ }
+}
