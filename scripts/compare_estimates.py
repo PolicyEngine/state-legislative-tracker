@@ -91,10 +91,13 @@ def tier_of(source: str) -> str:
 
 
 def band_of(ratio: float | None) -> str | None:
-    """The bill-review PRs' thresholds, from |ratio - 1|."""
+    """The bill-review PRs' thresholds, from |ratio - 1|. The gap is rounded
+    to four places first, so an exact edge goes to the wider band on both
+    sides of 1 (0.9 and 1.1 are both 10_to_25), as the contract says;
+    unrounded, float error put 0.9 in under_10."""
     if ratio is None or not math.isfinite(ratio):
         return None
-    gap = abs(ratio - 1)
+    gap = round(abs(ratio - 1), 4)
     if gap < 0.10:
         return "under_10"
     if gap < 0.25:

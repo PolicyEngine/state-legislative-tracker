@@ -717,6 +717,15 @@ def test_tier_of(source, tier):
         (1.32, "25_to_50"),
         (0.13, "over_50"),
         (None, None),
+        # Exact edges go to the wider band on both sides of 1.
+        (0.9, "10_to_25"),
+        (1.1, "10_to_25"),
+        (-612_000_000 / -680_000_000, "10_to_25"),
+        (0.75, "25_to_50"),
+        (1.25, "25_to_50"),
+        (0.5, "over_50"),
+        (1.5, "over_50"),
+        (0.9001, "under_10"),
     ],
 )
 def test_band_of(ratio, band):
