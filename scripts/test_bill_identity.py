@@ -138,6 +138,21 @@ def test_session_years(label, state, years):
         ("MS", "20271E", "2027", False),
         ("WV", "20271S", "2027", False),
         ("NC", "2027E1", "2027", False),
+        # Before 2027 research IDs carry no session, so labels only the wider
+        # rule finds, and specials told apart only by marker, still compare
+        # as the same session (the bill drops as a duplicate, as before)
+        ("KY", "2026SS", "2026RS", True),
+        ("GA", "2026_ss", "2025_26", True),
+        ("MS", "20261E", "2026", True),
+        ("WV", "20262S", "2026", True),
+        ("NC", "2025E1", "2025", True),
+        ("NM", "2025S", "2025", True),
+        ("ID", "2026spcl", "2026", True),
+        ("IN", "2026ss1", "2026", True),
+        ("UT", "2026S1", "2026S2", True),
+        # ...while the forms the earlier rule found still stay apart
+        ("KY", "2026S1", "2026RS", False),
+        ("KY", "2026 Special Session", "2026RS", False),
         # Labels with no years compare as text; empty labels never match
         ("XX", "Session A", "session a", True),
         ("XX", "Session A", "Session B", False),
@@ -336,6 +351,24 @@ def test_processed_bills_keeps_special_sessions_apart():
     # The same special session under its long label
     assert processed.contains({"bill_id": 4, "state": "UT", "bill_number": "HB 1",
                                "session_name": "2027 First Special Session"})
+
+
+def test_processed_bills_drops_a_special_session_bill_before_2027_as_before():
+    # Before 2027 the special-session bill would take the regular bill's
+    # research ID ("ky-hb1"), so it still drops as a duplicate of HB 1
+    processed = ProcessedBills([
+        {"bill_id": 1, "state": "KY", "bill_number": "HB 1",
+         "session_name": "2026RS"},
+    ])
+    assert processed.contains({"bill_id": 2, "state": "KY",
+                               "bill_number": "HB 1", "session_name": "2026SS"})
+    assert research_id("KY", "HB 1", "2026SS") == "ky-hb1"
+    # From 2027 it is a bill of its own, with its own research ID
+    processed.add({"bill_id": 3, "state": "KY", "bill_number": "HB 1",
+                   "session_name": "2027RS"})
+    assert not processed.contains({"bill_id": 4, "state": "KY",
+                                   "bill_number": "HB 1", "session_name": "2027SS"})
+    assert research_id("KY", "HB 1", "2027SS") == "ky-hb1-2027s"
 
 
 @pytest.mark.parametrize(

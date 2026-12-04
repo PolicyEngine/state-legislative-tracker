@@ -102,9 +102,27 @@ _SPECIAL_RE = re.compile(
     r"|\d{4}_?ss\d*\b|\d{4}s\b|\d{4}e\d|" + _YEAR_SPECIAL_RE.pattern,
     re.IGNORECASE,
 )
+# The rule before this widening, still used to compare two sessions before
+# 2027. A research ID before 2027 carries no session, so a special-session bill
+# admitted as new would take the regular bill's ID ("ky-hb1") and open its
+# analysis. Labels only the wider rule finds ("2026SS", "2026_ss", "20261E")
+# and specials told apart only by their marker ("2026S1" vs "2026S2") therefore
+# keep comparing as they did: as the same session, so the bill drops as a
+# duplicate.
+_LEGACY_SPECIAL_RE = re.compile(
+    r"special|extraordinary|(?<![a-z])s\d\b|\d{4}s\d|\bss\d", re.IGNORECASE
+)
 _ORDINAL_WORDS = (
-    "first", "second", "third", "fourth", "fifth",
-    "sixth", "seventh", "eighth", "ninth", "tenth",
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "sixth",
+    "seventh",
+    "eighth",
+    "ninth",
+    "tenth",
 )
 _SPECIAL_WORD = r"(?:special|extraordinary|called)"
 # Where a special-session label gives its number, tried in order.
@@ -115,7 +133,9 @@ _SPECIAL_NUMBER_RES = (
     # "2027 1st Special Session", "58th-1st-special", "90th Legislature 1st Called"
     re.compile(rf"(?<!\d)(\d{{1,2}})(?:st|nd|rd|th)\W+{_SPECIAL_WORD}", re.IGNORECASE),
     # "Special Session 1", "Special Session #1", "2027Special37"
-    re.compile(rf"{_SPECIAL_WORD}(?:\s*session)?\s*#?\s*(\d{{1,2}})(?!\d)", re.IGNORECASE),
+    re.compile(
+        rf"{_SPECIAL_WORD}(?:\s*session)?\s*#?\s*(\d{{1,2}})(?!\d)", re.IGNORECASE
+    ),
     # "2027S1", "115S1", "2027ss1", "2027SS1"
     re.compile(r"(?<![a-z])ss?(\d{1,2})(?!\d)", re.IGNORECASE),
     # "2027E1"
@@ -247,6 +267,8 @@ def same_session(state, session_a, session_b):
     never matches a regular one or a special session with another marker
     ("2027S1" vs "2027S2", or vs the unnumbered "2027 Special Session"), and
     a Texas called session ("891") matches only the same called session.
+    Two labels from before 2027 compare with the earlier, narrower rule
+    (_LEGACY_SPECIAL_RE), since their bills' research IDs carry no session.
     Unknown or empty labels never match, so an uncertain comparison admits a
     possible duplicate rather than hiding a new bill.
     """
@@ -254,7 +276,12 @@ def same_session(state, session_a, session_b):
     called_b = _called_session(session_b, state)
     if called_a or called_b:
         return called_a == called_b
-    if special_session(session_a, state) != special_session(session_b, state):
+    if _before_suffix(session_a, state) and _before_suffix(session_b, state):
+        if bool(_LEGACY_SPECIAL_RE.search(session_a or "")) != bool(
+            _LEGACY_SPECIAL_RE.search(session_b or "")
+        ):
+            return False
+    elif special_session(session_a, state) != special_session(session_b, state):
         return False
     years_a = session_years(session_a, state)
     years_b = session_years(session_b, state)
@@ -268,6 +295,12 @@ def session_start_year(session_name, state=None):
     """First year of a session, or None when the label carries no year."""
     years = session_years(session_name, state)
     return min(years) if years else None
+
+
+def _before_suffix(session_name, state=None):
+    """Whether a session starts before research IDs carry the session."""
+    start = session_start_year(session_name, state)
+    return start is not None and start < SESSION_SUFFIX_FROM_YEAR
 
 
 def session_suffix(session_name, state=None):
