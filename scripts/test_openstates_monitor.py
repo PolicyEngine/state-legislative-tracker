@@ -216,6 +216,7 @@ def test_sessions_by_state_skips_non_states():
         ("Earned income tax credit; film production workers", True),
         ("Income tax rate reduction; film production tax credit", True),
         ("Child tax credit; film and television production credit", True),
+        ("No tax on overtime; film production credit", True),
         ("Personal income tax credit for film production", False),
         ("Income tax credit; film production; revise provisions", False),
         # Only broad wording here, as in the film credit titles above, so the
@@ -307,6 +308,17 @@ def test_omnibus_bill_with_a_film_credit_stays_in():
         ],
     }
     assert om.is_relevant_bill(omnibus) is True
+    # The same with an overtime deduction in place of the rate cut.
+    overtime = {
+        "title": "Relating to taxation",
+        "abstracts": [
+            {
+                "abstract": "Creates a deduction for overtime pay and extends the "
+                "film production credit."
+            }
+        ],
+    }
+    assert om.is_relevant_bill(overtime) is True
 
 
 class _Response:
