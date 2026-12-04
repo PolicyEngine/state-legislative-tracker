@@ -11,7 +11,7 @@ From the 2027 sessions on, a bill analysis is scored and published through App v
 | Encoded and scored | `/encode-bill` (by hand, or headless above the triage bar) | `research`, `reform_impacts`, `validation_metadata` | `research.status = in_review` |
 | Approved | `publish-bill.yml` when the bill-review PR merges | `research` | `published`, `approved_at` set |
 
-App v3's feed shows `published` bill rows only (policyengine-app-v2#1658), so merging the review PR is what lists a bill. Until #1658 is live, the feed hides `in_review` rows instead. That has the same effect only because `/encode-bill` always writes `in_review`, so nothing should write a bill row with another unapproved status (`in_progress`, `planned`) before then.
+App v3's feed shows `published` bill rows only (policyengine-app-v2#1658), so merging the review PR is what lists a bill. A review PR from a fork does not publish on merge, because its workflow run gets no secrets; run `gh workflow run publish-bill.yml -f pr=N` to publish it. Until #1658 is live, the feed hides `in_review` rows instead. That has the same effect only because `/encode-bill` always writes `in_review`, so nothing should write a bill row with another unapproved status (`in_progress`, `planned`) before then.
 
 ## 2. Fields
 
