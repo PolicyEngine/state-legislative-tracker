@@ -49,8 +49,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      # policyengine-us without its dependencies: triage reads only its
+      # parameter files, never imports the model.
       - name: Install dependencies
-        run: pip install requests supabase "anthropic>=1.9"
+        run: |
+          pip install requests supabase "anthropic>=1.9" pyyaml pypdf
+          pip install --no-deps policyengine-us
 
       - name: Determine phase
         id: phase
@@ -66,6 +70,8 @@ jobs:
             esac
           fi
 
+      # The status refresh reads each bill's versions in the same request
+      # (one per bill) and moves bill_text_url to the latest version's link.
       # Day 1: Refresh top 200 bills by confidence
       - name: Refresh bills 1-200
         if: steps.phase.outputs.phase == 'day_1'
@@ -113,6 +119,18 @@ jobs:
       - name: Auto-triage and update issues
         if: steps.phase.outputs.phase == 'day_3'
         run: python scripts/auto_triage.py
+
+      # Bills with a new text version since they were scored (a committee
+      # substitute, an engrossed version) get rescored: the status refresh
+      # moved their bill_text_url to the latest OpenStates version, and the
+      # link is compared before any text is read. A text that changes at the
+      # same link is not detected, and only bills the refresh reaches (the
+      # top 500 scored state bills) can get a new link. It reads at most 30
+      # texts from legislature sites, not OpenStates.
+      - name: Re-triage bills with a new text version
+        if: steps.phase.outputs.phase == 'day_3'
+        timeout-minutes: 30
+        run: python scripts/auto_triage.py --retriage-changed --limit 30
 
       # Days 1-2: refresh federal bill statuses only (discovery + triage run
       # on day 3). congress.gov allows 5,000 req/hr, so no rationing needed.
