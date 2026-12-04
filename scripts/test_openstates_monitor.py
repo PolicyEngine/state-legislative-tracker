@@ -239,6 +239,26 @@ def test_sessions_by_state_skips_non_states():
         # household wording.
         ("Corporate income tax rate; reduce", False),
         ("Income tax; local income tax; county option", False),
+        # Short exclusions match as whole words or phrases, not inside other
+        # words: these bills used to drop.
+        (
+            "Standard deduction; incorporates federal changes to the Internal Revenue Code",
+            True,
+        ),
+        ("Earned income tax credit; applies from the start of tax year 2027", True),
+        ("Child tax credit; incidental expenses", True),
+        ("Earned income tax credit; increases the capacity of the program", True),
+        ("Child tax credit; preschool tax credit for families", True),
+        ("Child tax credit; adjusts for historical inflation", True),
+        ("Earned income tax credit; requires commission action on outreach", True),
+        ("Personal income tax credit for residents of the town of Hempstead", True),
+        # The exclusions themselves still drop.
+        ("Dental insurance; income tax credit for premiums", False),
+        ("Income tax credit for residents of the City of Buffalo", False),
+        ("Income tax credit; the STAR program", False),
+        ("Historic rehabilitation; income tax credit", False),
+        ("School taxes; senior income tax credit", False),
+        ("Housing Authority Act; income tax credit", False),
     ],
 )
 def test_relevance(title, expected):

@@ -534,6 +534,12 @@ def _bill_state(bill):
     return STATE_ABBR.get(name, "")
 
 
+def _has_word(text, words):
+    """Whether text has any of words as a whole word or phrase, not inside a
+    longer word ("corporate" does not match "incorporates")."""
+    return any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text) for w in words)
+
+
 def is_relevant_bill(bill):
     """
     Filter to determine if a bill is relevant to PolicyEngine.
@@ -600,7 +606,7 @@ def is_relevant_bill(bill):
     # Keywords that indicate NOT relevant
     exclude_keywords = [
         # Business/corporate
-        "business tax credit", "corporate", "tariff",
+        "business tax credit", "tariff",
         "enterprise zone", "investment tax credit",
         "franchise tax", "commercial", "employer tax credit",
         "industrial development", "business enterprises",
@@ -611,9 +617,9 @@ def is_relevant_bill(bill):
         # Industry credits, film and TV credits and sales taxes are below:
         # they drop only bills that name no household provision.
         # Local/property taxes
-        "ad valorem", "county;", "city of",
+        "ad valorem", "county;",
         "school district", "municipal",
-        "property tax", "school tax", "star credit", "the star",
+        "property tax", "star credit",
         # Developer/housing credits
         "housing tax credit", "low income housing", "lihtc",
         "at-risk development", "housing development fund",
@@ -625,20 +631,19 @@ def is_relevant_bill(bill):
         "organ and tissue", "food rescue", "grocery donation",
         "food donation",
         # Government/authority
-        "authority act", "commission act", "redevelopment authority",
-        "governing authority",
+        "redevelopment authority", "governing authority",
         # Military
         "military", "active duty", "armed forces", "national guard",
         # Health/employer
         "health reimbursement arrangement", "employer health",
         "warming center",
-        "medicaid", "teledentistry", "dentist", "dental",
+        "medicaid", "teledentistry", "dentist",
         "certificate of need", "rural hospital", "sickle cell",
         "fertility", "peachcare",
         "health insurance affordability", "marketplace",
         # Education
         "quality basic education", "educational opportunity",
-        "every student act", "school choice", "school voucher",
+        "school choice", "school voucher",
         "education savings",
         # Procedural/administrative
         "levy and sale", "appeal and protest", "carryover", "carried forward",
@@ -649,7 +654,7 @@ def is_relevant_bill(bill):
         "sports betting", "gaming",
         "workforce-ready", "preceptor",
         "firearm", "safe storage",
-        "historic", "rehabilitation of certified",
+        "rehabilitation of certified",
         "emergency power", "generator",
         "fire and emergency",
         "rural development", "disclosure and posting",
@@ -703,9 +708,17 @@ def is_relevant_bill(bill):
         "cannabis", "marijuana", "vapor product", "tobacco", "alcoholic beverages",
     ]
 
-    # Whole words that indicate NOT relevant, where a substring would match
-    # other words ("aca" is in "vacation", "academic" and "vacant").
-    exclude_words = re.compile(r"\baca\b")
+    # Exclusions matched as whole words or phrases (_has_word), where a
+    # substring would match inside other words: "aca" in "vacation",
+    # "corporate" in "incorporates", "dental" in "incidental", "historic" in
+    # "historical", "city of" in "capacity of", "the star" in "the start",
+    # "school tax" in "preschool tax credit", "authority act" in "authority
+    # action".
+    exclude_words = [
+        "aca", "corporate", "dental", "historic",
+        "city of", "the star", "school tax", "school taxes",
+        "authority act", "commission act", "every student act",
+    ]
 
     # Film and TV production credits are often income tax credits. They drop
     # a bill that matches only broad_keywords ("Income tax credit for film
@@ -725,7 +738,7 @@ def is_relevant_bill(bill):
     # sales tax still drops. Corporate and local tax exclusions stay above:
     # those bills often use household words for a business or a local tax.
     industry_credit_keywords = [
-        "agricultural tax credit", "hemp", "timber",
+        "agricultural tax credit", "timber",
         "beginning farmer", "farmer tax credit", "carbon farming",
         "farmers who use",
         "clean energy", "energy production", "energy investment",
@@ -735,6 +748,8 @@ def is_relevant_bill(bill):
     late_exclude_keywords = (
         production_credit_keywords + industry_credit_keywords + sales_tax_keywords
     )
+    # "hemp" as a word: not Hempstead (NY), Hemphill (TX) or Hempfield (PA).
+    late_exclude_words = ["hemp"]
 
     income_tax_context = any(m in title for m in INCOME_TAX_CONTEXT) or any(
         m in title for m in STATE_INCOME_TAX_CONTEXT.get(_bill_state(bill), ())
@@ -752,7 +767,7 @@ def is_relevant_bill(bill):
         # exclusions still do.
         exclude_keywords = [kw for kw in exclude_keywords if kw != "property tax"]
 
-    if any(kw in title for kw in exclude_keywords) or exclude_words.search(title):
+    if any(kw in title for kw in exclude_keywords) or _has_word(title, exclude_words):
         return False
 
     if any(kw in title for kw in relevant_keywords):
@@ -765,7 +780,9 @@ def is_relevant_bill(bill):
     ):
         return True
 
-    if any(kw in title for kw in late_exclude_keywords):
+    if any(kw in title for kw in late_exclude_keywords) or _has_word(
+        title, late_exclude_words
+    ):
         return False
 
     return any(kw in title for kw in broad_keywords)
