@@ -187,7 +187,7 @@ def test_issue_body_orders_by_priority_within_a_band():
     assert (high, med, low) == (2, 0, 1)
     assert "### Encode automatically (score 80+" in body
     assert "### Needs a person (score 60-79, priority 50+)" in body
-    assert "| Bill | Score | Priority | Type |" in body
+    assert "| Bill | Score | Priority | Type | Auto-encode |" in body
     assert body.index("| HB 2 | 82 | 90 |") < body.index("| HB 1 | 85 | 30 |")
     assert "| HB 3 | 55 | — |" in body
 
@@ -436,4 +436,16 @@ def test_issue_body_review_band():
     ]
     body, high, med, low = auto_triage.build_issue_body(FakeDB({"processed_bills": rows, "research": []}), "GA")
     assert (high, med, low) == (0, 1, 1)
+
+
+def test_issue_body_shows_auto_encode_outcomes():
+    rows = [
+        {"bill_id": 1, "state": "GA", "bill_number": "HB 1", "title": "a", "confidence_score": 90, "priority_score": 70, "reform_type": "parametric", "legiscan_url": "u", "auto_encode_status": "pr_opened", "auto_encode_pr_url": "https://github.com/x/pull/5"},
+        {"bill_id": 2, "state": "GA", "bill_number": "HB 2", "title": "b", "confidence_score": 88, "priority_score": 60, "reform_type": "parametric", "legiscan_url": "u", "auto_encode_status": "structural"},
+    ]
+    body, high, med, low = auto_triage.build_issue_body(FakeDB({"processed_bills": rows, "research": []}), "GA")
+    # Encoding found HB 2 needs new code: it moves to a person.
+    assert (high, med, low) == (1, 1, 0)
+    assert "| parametric | [PR](https://github.com/x/pull/5) |" in body
+    assert "| parametric | needs new code |" in body
 
