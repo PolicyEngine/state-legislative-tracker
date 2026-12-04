@@ -6,7 +6,7 @@ on:
     # 3-day rotation to stay under 250 OpenStates calls/day:
     # Day 1 (DOY % 3 == 0): refresh bills 1-200       (~200 calls)
     # Day 2 (DOY % 3 == 1): refresh bills 201-400     (~200 calls)
-    # Day 3 (DOY % 3 == 2): refresh bills 401+ + discover + auto-triage (~60 calls)
+    # Day 3 (DOY % 3 == 2): refresh bills 401+ + discover + auto-triage (up to ~220 calls)
     - cron: "0 11 * * *"
   workflow_dispatch:
     inputs:
@@ -19,6 +19,17 @@ on:
           - day_1
           - day_2
           - day_3
+          - intake_dry_run
+      since:
+        description: "intake_dry_run only: bills created on or after (YYYY-MM-DD); blank = last 45 days"
+        required: false
+        default: ""
+        type: string
+      max_requests:
+        description: "intake_dry_run only: OpenStates request cap"
+        required: false
+        default: "40"
+        type: string
 
 jobs:
   pipeline:
@@ -38,8 +49,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      # policyengine-us without its dependencies: triage reads only its
+      # parameter files, never imports the model.
       - name: Install dependencies
-        run: pip install requests supabase "anthropic>=1.9"
+        run: |
+          pip install requests supabase "anthropic>=1.9" pyyaml pypdf
+          pip install --no-deps policyengine-us
 
       - name: Determine phase
         id: phase
@@ -55,6 +70,8 @@ jobs:
             esac
           fi
 
+      # The status refresh reads each bill's versions in the same request
+      # (one per bill) and moves bill_text_url to the latest version's link.
       # Day 1: Refresh top 200 bills by confidence
       - name: Refresh bills 1-200
         if: steps.phase.outputs.phase == 'day_1'
@@ -81,18 +98,44 @@ jobs:
         if: steps.phase.outputs.phase == 'day_3'
         run: python scripts/refresh_bill_status.py --limit 100 --offset 400
 
+      # The status refresh above spends up to ~100 of the free tier's 250
+      # daily OpenStates requests, so discovery stops at 120.
       - name: Discover new state bills
         if: steps.phase.outputs.phase == 'day_3'
-        run: python scripts/openstates_monitor.py
+        run: python scripts/openstates_monitor.py --max-requests 120
+
+      # Manual check of the OpenStates intake: reads OpenStates and the
+      # processed bills, prints what it would save, writes nothing.
+      - name: Intake dry run
+        if: steps.phase.outputs.phase == 'intake_dry_run'
+        env:
+          SINCE: ${{ inputs.since }}
+          MAX_REQUESTS: ${{ inputs.max_requests }}
+        run: |
+          python scripts/openstates_monitor.py --dry-run \
+            --max-requests "${MAX_REQUESTS:-40}" \
+            ${SINCE:+--since "$SINCE"}
 
       - name: Auto-triage and update issues
         if: steps.phase.outputs.phase == 'day_3'
         run: python scripts/auto_triage.py
 
+      # Bills with a new text version since they were scored (a committee
+      # substitute, an engrossed version) get rescored: the status refresh
+      # moved their bill_text_url to the latest OpenStates version, and the
+      # link is compared before any text is read. A text that changes at the
+      # same link is not detected, and only bills the refresh reaches (the
+      # top 500 scored state bills) can get a new link. It reads at most 30
+      # texts from legislature sites, not OpenStates.
+      - name: Re-triage bills with a new text version
+        if: steps.phase.outputs.phase == 'day_3'
+        timeout-minutes: 30
+        run: python scripts/auto_triage.py --retriage-changed --limit 30
+
       # Days 1-2: refresh federal bill statuses only (discovery + triage run
       # on day 3). congress.gov allows 5,000 req/hr, so no rationing needed.
       - name: Refresh federal bill statuses
-        if: steps.phase.outputs.phase != 'day_3'
+        if: steps.phase.outputs.phase == 'day_1' || steps.phase.outputs.phase == 'day_2'
         env:
           CONGRESS_API_KEY: ${{ secrets.CONGRESS_API_KEY }}
         run: python scripts/congress_monitor.py

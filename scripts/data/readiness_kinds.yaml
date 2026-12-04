@@ -12,7 +12,10 @@
 #   key_inputs  inputs that decide who the reform reaches. Each is flagged
 #               when no calibration target measures it in the state. The
 #               value says why it matters.
-#   outcomes    totals the reform moves that a target could anchor.
+#   outcomes    totals the reform moves that a target could anchor. Where
+#               the trace records the kind's parameters, a state keeps an
+#               outcome only if the trace has a path from the readers to
+#               it (state_income_tax: or to the state's <st>_income_tax).
 #   scorecard   words in a scorecard claim's name that make it a comparable
 #               bill of this kind.
 #   fallback    variables to use when the trace recorded none of the

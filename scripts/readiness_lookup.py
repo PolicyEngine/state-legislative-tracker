@@ -27,7 +27,10 @@ is likely mistyped), instead of an empty report.
 a list of states and writes a gap list: each uncalibrated input, each target
 that misses by more than 10%, each comparable claim outside 0.75 to 1.25,
 with a proposed owner and an evidence link. A state counts toward a
-calibration gap only when the trace records the kind's parameters there.
+calibration gap only when the trace records the kind's parameters there,
+and toward an untargeted outcome only when the trace has a path from the
+kind's readers to it (a homestead exemption that lowers property tax is
+no income tax gap).
 
 Usage:
     python scripts/readiness_lookup.py --state GA --kind retirement_exclusion
@@ -314,11 +317,14 @@ def _inputs_index(deps: dict) -> dict[str, set[str]]:
     return index
 
 
-def walk(start: list[str], edges, max_depth: int) -> dict[str, int]:
-    """Breadth-first walk; each variable at its shortest depth."""
+def walk(start: list[str], edges, max_depth: float) -> dict[str, int]:
+    """Breadth-first walk; each variable at its shortest depth. A max_depth
+    of math.inf walks to the end of the graph."""
     reached = {variable: 0 for variable in start}
     frontier = list(start)
-    for depth in range(1, max_depth + 1):
+    depth = 0
+    while frontier and depth < max_depth:
+        depth += 1
         following = []
         for variable in frontier:
             for nxt in sorted(edges(variable)):
@@ -326,9 +332,19 @@ def walk(start: list[str], edges, max_depth: int) -> dict[str, int]:
                     reached[nxt] = depth
                     following.append(nxt)
         frontier = following
-        if not frontier:
-            break
     return reached
+
+
+def outcome_variables(outcome: str, state: str) -> list[str]:
+    """The variables that stand for a kind's outcome in a state.
+    Collections are state_income_tax or the state's own <st>_income_tax:
+    the trace links state_income_tax to the states' before-refundable and
+    refundable aggregates, so a credit can reach ms_income_tax without
+    reaching state_income_tax, and scorecard collections claims name the
+    state's variable."""
+    if outcome == "state_income_tax":
+        return [outcome, f"{state.lower()}_income_tax"]
+    return [outcome]
 
 
 def kind_paths(kind: dict, state: str, deps: dict) -> list[str]:
@@ -386,7 +402,16 @@ def resolve(
     the state, so the kind's fallback variables stand in) or "not resolved"
     (of none, and either no kind matched or the trace records other
     parameters of the kind in the state, so a fallback would hide a wrong
-    path). A not-resolved reform reaches nothing and has no gaps."""
+    path). A not-resolved reform reaches nothing and has no gaps.
+
+    A kind's outcomes come from the kinds file, not from the state. When
+    the trace records readers, an outcome stays only if the trace has a
+    path from them to one of its outcome_variables, at any depth (an
+    exclusion reaches state_income_tax 7 or 8 hops down, past the 6-hop
+    walk); the rest move to `unreached_outcomes`. Texas's school district
+    homestead exemption is traced but reaches no income tax variable, so
+    collections are no gap there. Fallback variables are not the state's
+    own, so a fallback kind keeps its outcomes (its gaps are untraced)."""
     if (kind is None) == (reform is None):
         raise ValueError("pass a kind or a reform, not both")
     unrecorded: list[dict] = []
@@ -423,6 +448,13 @@ def resolve(
             outcomes.update(kinds[name].get("outcomes", {}))
             if kinds[name].get("recipients_note"):
                 notes.append(kinds[name]["recipients_note"])
+    unreached: list[str] = []
+    if traced and outcomes:
+        downstream = walk(readers, lambda v: deps["consumers"].get(v, ()), math.inf)
+        for outcome in sorted(outcomes):
+            if not any(v in downstream for v in outcome_variables(outcome, state)):
+                unreached.append(outcome)
+                del outcomes[outcome]
     moved = walk(readers, lambda v: deps["consumers"].get(v, ()), DOWNSTREAM_DEPTH)
     index = _inputs_index(deps)
     inputs = walk(readers, lambda v: index.get(v, ()), UPSTREAM_DEPTH)
@@ -438,6 +470,7 @@ def resolve(
         "inputs": inputs,
         "key_inputs": key_inputs,
         "outcomes": outcomes,
+        "unreached_outcomes": unreached,
         "notes": notes,
     }
 
@@ -777,10 +810,12 @@ def gaps_for(result: dict) -> list[dict]:
             }
         )
     low, high = RATIO_BAND
-    outcomes = set(result["resolved"].get("outcomes", []))
-    if "state_income_tax" in outcomes:
-        # Scorecard collections claims name the state's own tax variable.
-        outcomes.add(f"{state.lower()}_income_tax")
+    # Scorecard collections claims name the state's own tax variable.
+    outcomes = {
+        variable
+        for outcome in result["resolved"].get("outcomes", [])
+        for variable in outcome_variables(outcome, state)
+    }
     for claim in result["scorecard"]["nearest"]:
         ratio = claim["ratio"]
         # A claim found only through shared variables is a gap when it
@@ -954,6 +989,7 @@ def lookup(
             "moved": len(resolved["moved"]),
             "inputs": len(resolved["inputs"]),
             "outcomes": sorted(resolved["outcomes"]),
+            "unreached_outcomes": resolved["unreached_outcomes"],
             "notes": resolved["notes"],
         },
         "sources": source_versions(deps, release_data, national_data, scorecard, refs),
@@ -1109,6 +1145,14 @@ def to_markdown(result: dict) -> str:
             lines.append(f"- `{u['variable']}` ({u['role']}): {u['why']}.{extra}")
     for note in result["resolved"]["notes"]:
         lines.append(f"- SNAP recipients: {note}.")
+    for outcome in result["resolved"].get("unreached_outcomes") or []:
+        either = " or ".join(
+            f"`{v}`" for v in outcome_variables(outcome, result["state"])
+        )
+        lines += [
+            "",
+            f"Not moved in {result['state']}: the trace has no path from this reform's readers to {either}, so the kind's outcome `{outcome}` is not listed as a gap.",
+        ]
     if sc["nearest"]:
         lines += [
             "",
@@ -1135,7 +1179,7 @@ def gaps_markdown(
     if sources:
         lines += [sources_line(sources), ""]
     lines += [
-        'A state counts toward a calibration gap only when the trace records the kind\'s parameters there. "+N untraced" counts the states where every kind behind the gap fell back to its listed variables: the state may not have the program in the model.',
+        "A state counts toward a calibration gap only when the trace records the kind's parameters there, and toward an untargeted outcome only when the trace has a path from the kind's readers to it. \"+N untraced\" counts the states where every kind behind the gap fell back to its listed variables: the state may not have the program in the model.",
         "",
         "| Gap | Subject | States | Kinds | Proposed owner | Evidence |",
         "|---|---|---|---|---|---|",
@@ -1156,6 +1200,8 @@ def gaps_markdown(
 
 FIXTURE_STATE = "GA"
 FIXTURE_KIND = "retirement_exclusion"
+# A traced kind whose readers reach none of its outcome variables.
+FIXTURE_UNREACHED = ("TX", "property_tax_homestead")
 FIXTURE_DISTRACTORS = {"CO": 3}  # other states' state targets a GA lookup must skip
 FIXTURE_DISTRICTS = 2  # GA district targets a GA lookup must skip
 # A recorded path whose first segment under gov.states.<st>.tax.income names
@@ -1191,6 +1237,24 @@ CLAIM_FIELDS = (
     "metric",
 )
 LATEST_FIELDS = ("value", "status_effective", "dataset", "release")
+
+
+def _path_edges(start: list[str], goal: str, deps: dict) -> set[tuple[str, str]]:
+    """The consumer edges of one shortest path from `start` to `goal` (none
+    when the trace has no path): at each step back, the alphabetically
+    first input one hop nearer the start."""
+    depth = walk(start, lambda v: deps["consumers"].get(v, ()), math.inf)
+    if goal not in depth:
+        return set()
+    index = _inputs_index(deps)
+    edges, variable = set(), goal
+    while depth[variable]:
+        previous = min(
+            v for v in index[variable] if depth.get(v) == depth[variable] - 1
+        )
+        edges.add((previous, variable))
+        variable = previous
+    return edges
 
 
 def _slim_target(target: dict) -> dict:
@@ -1231,10 +1295,15 @@ def cut_fixtures(
       retirement-exclusion kind matches; of every recorded path whose first
       segment under gov.states.<st>.tax.income names a rate or the main
       schedule, in every state (FIXTURE_RATE_PATH: the income tax rate check
-      runs on these); and of every recorded gov.contrib.states path. The
-      consumer edges among the variables a Georgia retirement lookup
-      reaches (both walks reach the same variables, at the same depths, as
-      on the full map). The map's generatedAt and model.
+      runs on these); of every recorded gov.contrib.states path; and of
+      every recorded path the Texas homestead kind matches
+      (FIXTURE_UNREACHED). The consumer edges among the variables a Georgia
+      retirement lookup reaches (both walks reach the same variables, at
+      the same depths, as on the full map), the edges of one shortest path
+      from its readers to each outcome variable they reach (the outcome
+      check walks past the 6-hop limit), and every edge downstream of the
+      Texas homestead readers (they reach no income tax variable). The
+      map's generatedAt and model.
     - targets_local.json: every Georgia state target in the local release,
       the first 3 Colorado state targets and the first 2 Georgia district
       targets (in the API's order), which a Georgia lookup must skip.
@@ -1248,21 +1317,34 @@ def cut_fixtures(
     state = FIXTURE_STATE
     resolved = resolve(state, deps, kinds, kind=FIXTURE_KIND)
     reached = set(resolved["moved"]) | set(resolved["inputs"])
-    reader_paths = set(resolved["paths"]) | {
-        p
-        for p in deps["readers"]
-        if FIXTURE_RATE_PATH.match(p) or p.startswith("gov.contrib.states.")
+    edges = {
+        (v, c) for v in reached for c in deps["consumers"].get(v, ()) if c in reached
     }
-    consumers = {}
-    for variable in sorted(reached):
-        kept = sorted(c for c in deps["consumers"].get(variable, ()) if c in reached)
-        if kept:
-            consumers[variable] = kept
+    for outcome in resolved["outcomes"]:
+        for goal in outcome_variables(outcome, state):
+            edges |= _path_edges(resolved["readers"], goal, deps)
+    unreached = resolve(FIXTURE_UNREACHED[0], deps, kinds, kind=FIXTURE_UNREACHED[1])
+    downstream = walk(
+        unreached["readers"], lambda v: deps["consumers"].get(v, ()), math.inf
+    )
+    edges |= {(v, c) for v in downstream for c in deps["consumers"].get(v, ())}
+    reader_paths = (
+        set(resolved["paths"])
+        | set(unreached["paths"])
+        | {
+            p
+            for p in deps["readers"]
+            if FIXTURE_RATE_PATH.match(p) or p.startswith("gov.contrib.states.")
+        }
+    )
+    consumers = defaultdict(list)
+    for variable, consumer in sorted(edges):
+        consumers[variable].append(consumer)
     dependency_map = {
         "generatedAt": deps.get("generatedAt"),
         "model": deps.get("model"),
         "readers": {p: deps["readers"][p] for p in sorted(reader_paths)},
-        "consumers": consumers,
+        "consumers": dict(consumers),
     }
 
     local = [t for t in release_data["targets"] if is_state_target(t, state)]
@@ -1396,6 +1478,19 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--all-kinds takes --states, not --state")
     if args.states and not args.all_kinds:
         parser.error("--states goes with --all-kinds; a single lookup takes --state")
+    reform = None
+    if args.reform_json:
+        # Checked before any download: an empty dict would otherwise give a
+        # "not resolved" report that names no path.
+        reform = json.loads(Path(args.reform_json).read_text())
+        if not isinstance(reform, dict):
+            raise SystemExit(
+                f"{args.reform_json}: a reform dict is a JSON object of parameter path -> {{period: value}}"
+            )
+        if not reform:
+            raise SystemExit(
+                f"{args.reform_json}: the reform dict has no parameter paths"
+            )
 
     kinds = load_kinds()
     if args.list_kinds:
@@ -1462,9 +1557,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if not args.state or args.state.upper() not in STATES:
             raise SystemExit("--state needs a two-letter state code")
-        reform = (
-            json.loads(Path(args.reform_json).read_text()) if args.reform_json else None
-        )
         if not args.kind and reform is None:
             raise SystemExit("pass --kind, --reform-json or --all-kinds")
         payload = lookup(args.state.upper(), kind=args.kind, reform=reform, **common)

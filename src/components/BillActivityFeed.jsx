@@ -4,6 +4,7 @@ import { supabase } from "../lib/supabase";
 import { useData } from "../context/DataContext";
 import { colors, typography, spacing } from "../designTokens";
 import { ALL_YEARS, matchesSessionScope, matchesYearFilter } from "../lib/sessionFilters";
+import { findBillResearch, indexBillResearch, researchMatch } from "../lib/researchId";
 
 const REQUEST_API_PATH = "/api/bill-analysis-request";
 const MAILCHIMP_SUBSCRIBE_URL =
@@ -331,7 +332,7 @@ export function useProcessedBills(stateFilter) {
     async function fetchBills() {
       let query = supabase
         .from("processed_bills")
-        .select("state, bill_number, title, status, last_action, last_action_date, confidence_score, reform_type, legiscan_url")
+        .select("bill_id, state, bill_number, session_name, title, status, last_action, last_action_date, confidence_score, reform_type, legiscan_url")
         .gt("confidence_score", 19)
         .is("skipped_reason", null)
         .order("last_action_date", { ascending: false, nullsFirst: false });
@@ -383,35 +384,17 @@ export function RecentActivitySidebar({ onStateSelect, onBillSelect }) {
     [bills, matchesFilters],
   );
 
-  // Bills that have PE analysis (exist in research table as published bills)
-  // Also build reverse lookup: "STATE:BILLNUM" -> research id for navigation
-  const { analyzedBillIds, billToResearchId } = useMemo(() => {
-    const ids = new Set();
-    const lookup = {};
-    for (const r of research) {
-      if (r.type === "bill" && r.status !== "in_review") {
-        const parts = r.id.split("-");
-        if (parts.length >= 2) {
-          const state = parts[0].toUpperCase();
-          const num = parts.slice(1).join("").toUpperCase();
-          const key = `${state}:${num}`;
-          ids.add(key);
-          lookup[key] = { researchId: r.id, state };
-        }
-      }
-    }
-    return { analyzedBillIds: ids, billToResearchId: lookup };
-  }, [research]);
+  // Bills that have PE analysis (published bill rows in research), matched by
+  // research.legiscan_bill_id or by number and session, so a 2026 analysis
+  // never claims the 2027 bill with the same number.
+  const researchIndex = useMemo(() => indexBillResearch(research), [research]);
 
   const analyzedBills = useMemo(
     () => bills
-      .filter((b) => {
-        const norm = `${b.state}:${b.bill_number.replace(/\s+/g, "").replace(/^([A-Z]+)0+(\d)/, "$1$2").toUpperCase()}`;
-        return analyzedBillIds.has(norm);
-      })
+      .filter((b) => findBillResearch(researchIndex, b))
       .filter(matchesFilters)
       .slice(0, 25),
-    [bills, analyzedBillIds, matchesFilters],
+    [bills, researchIndex, matchesFilters],
   );
 
   const displayBills = tab === "analyzed" ? analyzedBills : recentBills;
@@ -569,8 +552,7 @@ export function RecentActivitySidebar({ onStateSelect, onBillSelect }) {
             </div>
           )}
           {displayBills.map((bill, i) => {
-            const normKey = `${bill.state}:${bill.bill_number.replace(/\s+/g, "").replace(/^([A-Z]+)0+(\d)/, "$1$2").toUpperCase()}`;
-            const match = billToResearchId[normKey];
+            const match = researchMatch(findBillResearch(researchIndex, bill));
             const isClickable = !!match && !!onBillSelect;
             const showBillActions = tab === "recent";
 
@@ -1093,27 +1075,11 @@ export function StateBillActivity({ stateAbbr, onBillSelect, sessionYearSet = nu
     [bills, sessionYearSet, selectedYear],
   );
 
-  const analyzedBillIds = useMemo(() => {
-    const ids = new Set();
-    for (const r of research) {
-      if (r.type === "bill" && r.status !== "in_review") {
-        const parts = r.id.split("-");
-        if (parts.length >= 2) {
-          const state = parts[0].toUpperCase();
-          const num = parts.slice(1).join("").toUpperCase();
-          ids.add(`${state}:${num}`);
-        }
-      }
-    }
-    return ids;
-  }, [research]);
+  const researchIndex = useMemo(() => indexBillResearch(research), [research]);
 
   const unananalyzedBills = useMemo(
-    () => scopedBills.filter((b) => {
-      const norm = `${b.state}:${b.bill_number.replace(/\s+/g, "").replace(/^([A-Z]+)0+(\d)/, "$1$2").toUpperCase()}`;
-      return !analyzedBillIds.has(norm);
-    }),
-    [scopedBills, analyzedBillIds],
+    () => scopedBills.filter((b) => !findBillResearch(researchIndex, b)),
+    [scopedBills, researchIndex],
   );
 
   if (loading || !unananalyzedBills.length) return null;
