@@ -347,6 +347,79 @@ Look for these signals from the bill-researcher output:
 - Auditability
 - Consistent schema formatting
 
+## Scoring through the Public API (p451)
+
+When `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET` are set, score the bill through the Public API that App v3 uses, instead of `compute_impacts.py`. The numbers are then App v3's numbers: the same dataset and model version, from the same cache. When they aren't set, use Phase 5 above unchanged. A reform that names a built-in reform (`_use_reform`) always uses Phase 5, since the API can't take it.
+
+```bash
+# Score, save the App v3 report, write reform_impacts (and research.app_report_id/url)
+python scripts/score_via_api.py --reform-id {research-id} --write
+# Phase-in bills: every year through the last one
+python scripts/score_via_api.py --reform-id {research-id} --year 2026 --multi-year --through 2028 --write
+
+# Compare with every outside estimate; store comparisons and calibration_check
+python scripts/compare_estimates.py --reform-id {research-id} --write --markdown /tmp/{research-id}-comparisons.md
+```
+
+Then, per `docs/APP_V3_BILL_CONTRACT.md`:
+
+- **Copy the intake fields onto research.** Take `sponsors`, `introduced_date` and `bill_text_url` from the bill's `processed_bills` row, and set `session_name` and `session_year` (the session's first year). Before migration 010, skip the fields research doesn't have yet.
+- **Put the comparison table in the PR body.** It goes under "Validation", from `/tmp/{research-id}-comparisons.md`. Each row has its tier (official, think tank, approximation) and gap band (under 10%, 10–25%, 25–50%, over 50%). Scorecard rows are our nearest scored bills, not this bill: say so.
+- **Link the App v3 report** (`app_report_url`) at the top of the PR body. Reviewers check the same numbers readers will see.
+- **The household chart (Phase 5b)** still runs locally; it is optional when policyengine-us isn't installed.
+
+## Household examples (Public API)
+
+Straight after scoring through the Public API, compute three example households under current law and under the bill. This step runs under the same conditions: the credential is set and the reform has no `_use_reform`. App v3's bill report shows these households (`docs/APP_V3_BILL_CONTRACT.md` section 5), and "Open in the household builder" recomputes the same household live. So they go through the calls the household builder makes, and there is no local fallback.
+
+**Choose three households for this bill.** Each one lives in the bill's state:
+
+1. **Target:** the household the bill's main provision targets, at a typical income for that group. Start from the archetype Phase 5b's chart picks for this reform (`classify_reform` in `scripts/generate_household_chart.py`, for example a single parent with two children for a CTC or EITC bill), with earnings where the provision pays in full.
+2. **Typical:** a typical household for the state, for example a married couple with two children near the state's median household income (Census ACS 1-year, table B19013).
+3. **Contrast:** a household that shows the bill's shape. That can be one where a phase-out or cap bites (the reform's thresholds, which the chart marks), a higher earner, or a household the bill leaves unchanged.
+
+Each `label` says who the household is and what it earns. Each `reason` says in one neutral sentence why it shows the bill's effect, without advocacy.
+
+**Write the spec** to `/tmp/{research-id}-households.json`:
+
+```json
+[
+  {
+    "id": "single-parent-two-children",
+    "label": "Single parent with two children, earning $35,000",
+    "reason": "The bill's new credit goes to families with children under 6 and incomes under $50,000.",
+    "household": {"adults": [{"age": 32, "earnings": 35000}], "children": [3, 7]}
+  },
+  {
+    "id": "married-two-children",
+    "label": "Married couple with two children, earning $75,000",
+    "reason": "A typical Georgia family, near the state's median household income.",
+    "household": {"adults": [{"age": 40, "earnings": 50000}, {"age": 38, "earnings": 25000}], "children": [6, 10]}
+  },
+  {
+    "id": "single-parent-phase-out",
+    "label": "Single parent with two children, earning $60,000",
+    "reason": "The credit phases out above $50,000, so this family is in the phase-out range.",
+    "household": {"adults": [{"age": 35, "earnings": 60000}], "children": [4, 8]}
+  }
+]
+```
+
+- Two adults are a married couple filing jointly, and one adult with children files as head of household. The model computes the filing status.
+- An adult's `inputs` adds other person-level amounts by variable name when the bill is about them, for example `{"taxable_pension_income": 30000}` for a retirement exclusion.
+
+**Run it, and write it when the bill is written** (alongside `score_via_api.py --write`):
+
+```bash
+python scripts/household_examples.py --reform-id {research-id} --spec /tmp/{research-id}-households.json \
+  --output /tmp/{research-id}-households-out.json --markdown /tmp/{research-id}-households.md --write
+```
+
+- **Dry runs:** leave out `--write` (while choosing households, for example).
+- **Before migration 013:** `--write` stops before computing anything, with a message (exit 3). Run without it, keep the table in the PR body only, and leave the column empty.
+- **Check the result against each label and reason.** For example, the target household should gain, and the contrast should show the phase-out. If it doesn't, fix the earnings or the parameter mapping before going on.
+- **Put the table in the PR body** under "Household examples", from `/tmp/{research-id}-households.md`.
+
 ## Phase 5b: Generate Household Earnings Sweep Chart
 
 After compute_impacts.py completes, generate a household-level chart to validate the reform's shape:
@@ -498,6 +571,9 @@ Difference likely due to: [agent explains — e.g., PE uses CPS microdata vs sta
 
 (For multi-year bills: replace "Key results" with a year-by-year summary table showing Revenue Impact, Poverty Change, Winners, Losers per year)
 
+### Household examples
+(When scored through the Public API: the table from `/tmp/{research-id}-households.md`. Each row has the household, why it was chosen, its net income change, its state income tax before and after, and the main changed lines.)
+
 ### Decile impact
 | Decile | Change | Avg Benefit |
 |--------|--------|-------------|
@@ -612,6 +688,7 @@ VIEW IN SUPABASE:
 |--------|---------|
 | `scripts/compute_impacts.py` | Compute and store impacts (PE API + Microsimulation) |
 | `scripts/generate_household_chart.py` | Generate earnings sweep chart for PR validation |
+| `scripts/household_examples.py` | Compute the three example households for the App v3 report through the Public API |
 | `scripts/db_schema.py` | Schema utilities for consistent data formatting |
 
 ## Prerequisites
