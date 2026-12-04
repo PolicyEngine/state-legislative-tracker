@@ -23,6 +23,17 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   "simulation_2_id", "year"} -> result.id; PATCH /{country}/report {"id",
   "status": "complete", "output": <JSON string>}, as App v3 marks a report
   complete (app-v2 ReportAdapter.toCompletedReportPayload).
+- POST /{country}/household {"data": <situation>, "label"} ->
+  result.household_id; GET /{country}/household/{id}/policy/{policy_id} ->
+  result, the situation with every yearly variable computed for the year of
+  people.you.age (routes/household_routes.py,
+  services/household_calculation_service.py). These are the calls App v3's
+  household builder makes (app-v2 api/household.ts createHousehold, then
+  api/householdCalculation.ts fetchHouseholdCalculationWithBundle).
+- GET /{country}/metadata -> result: variables (label, unit, entity,
+  definitionPeriod, adds, subtracts), current_law_id and version, the
+  country package version the API runs (routes/metadata_routes.py,
+  country.py build_metadata).
 - POST /v2/user-reports?country_id= {"country_id", "legacy_report_id", ...}
   -> result.item.id, a UUID anyone can open at /{country}/report/{uuid}
   (/v2/shared-reports). A server names the owner with the
@@ -53,6 +64,9 @@ REGION = re.compile(r"^(us|state/[a-z]{2}|congressional_district/[a-z]{2}-\d{2})
 UNAUTHENTICATED_USER_HEADER = "PolicyEngine-Unauthenticated-User"
 # Renew a token this long before Auth0 says it expires.
 TOKEN_MARGIN_SECONDS = 60
+# A household calculation or the metadata on a cold API worker can take
+# minutes; App v3 waits 4 for a household.
+HOUSEHOLD_TIMEOUT_SECONDS = 300
 
 
 class PublicAPIError(RuntimeError):
@@ -154,7 +168,16 @@ class PublicAPI:
 
     # ---------- transport ----------
 
-    def _request(self, method: str, path: str, *, params=None, body=None, headers=None):
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params=None,
+        body=None,
+        headers=None,
+        timeout=120,
+    ):
         all_headers = {"Authorization": f"Bearer {self.token()}", **(headers or {})}
         response = self.session.request(
             method,
@@ -162,7 +185,7 @@ class PublicAPI:
             params=params,
             json=body,
             headers=all_headers,
-            timeout=120,
+            timeout=timeout,
         )
         try:
             payload = response.json()
@@ -293,6 +316,41 @@ class PublicAPI:
                 "output": json.dumps(output),
             },
         )
+
+    def create_household(
+        self, country: str, situation: dict, label: str | None = None
+    ) -> int:
+        """Store a household's inputs, as App v3's household builder does;
+        returns its household ID."""
+        if not isinstance(situation, dict):
+            raise ValueError("the household situation must be a dict")
+        payload = self._ok(
+            "POST",
+            f"/{_country(country)}/household",
+            body={"data": situation, "label": label},
+        )
+        return int(payload["result"]["household_id"])
+
+    def household_under_policy(
+        self, country: str, household_id: int, policy_id: int
+    ) -> dict:
+        """A stored household computed under a stored policy: the situation
+        with every yearly variable filled in for the household's year.
+
+        The first calculation on a fresh API worker can take minutes (App v3
+        waits up to 4), hence the long timeout."""
+        path = (
+            f"/{_country(country)}/household/{_int_id(household_id, 'household_id')}"
+            f"/policy/{_int_id(policy_id, 'policy_id')}"
+        )
+        return self._ok("GET", path, timeout=HOUSEHOLD_TIMEOUT_SECONDS)["result"]
+
+    def metadata(self, country: str) -> dict:
+        """The country model's metadata: variable labels and units, and the
+        package version the API runs."""
+        return self._ok(
+            "GET", f"/{_country(country)}/metadata", timeout=HOUSEHOLD_TIMEOUT_SECONDS
+        )["result"]
 
     # ---------- v2 ----------
 
