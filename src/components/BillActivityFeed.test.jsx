@@ -69,3 +69,34 @@ describe("RecentActivitySidebar", () => {
     expect(onBillSelect).toHaveBeenLastCalledWith("KY", "ky-hb1");
   });
 });
+
+// KY HB 1 from the 2027 first special session: numbered from 1 again.
+const KY_HB1_2027_S1 = {
+  bill_id: 303, state: "KY", bill_number: "HB 1", session_name: "2027S1",
+  title: "2027 special session rate cut", status: "Introduced",
+  last_action_date: "2027-06-02", confidence_score: 80,
+};
+
+describe("special sessions", () => {
+  beforeEach(() => {
+    mockBills = [KY_HB1_2027_S1, KY_HB1_2027];
+  });
+
+  it("lists the special-session KY HB 1 as unanalyzed when only the regular bill has research", async () => {
+    mockResearch = [analysis("ky-hb1-2027")];
+    render(<StateBillActivity stateAbbr="KY" />);
+    expect(await screen.findByText("Bills Being Tracked (1)")).toBeInTheDocument();
+    expect(screen.getByText("2027 special session rate cut")).toBeInTheDocument();
+    expect(screen.queryByText("2027 income tax rate cut")).not.toBeInTheDocument();
+  });
+
+  it("opens each session's own analysis", async () => {
+    mockResearch = [analysis("ky-hb1-2027"), analysis("ky-hb1-2027s1")];
+    const onBillSelect = vi.fn();
+    render(<RecentActivitySidebar onBillSelect={onBillSelect} />);
+    fireEvent.click(await screen.findByText("2027 special session rate cut"));
+    expect(onBillSelect).toHaveBeenLastCalledWith("KY", "ky-hb1-2027s1");
+    fireEvent.click(screen.getByText("2027 income tax rate cut"));
+    expect(onBillSelect).toHaveBeenLastCalledWith("KY", "ky-hb1-2027");
+  });
+});

@@ -14,6 +14,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
 import { dirname, join } from "path";
+import { parseResearchId } from "../src/lib/researchId.js";
 
 const SUPABASE_URL =
   process.env.SUPABASE_URL || "https://ffgngqlgfsvqartilful.supabase.co";
@@ -48,8 +49,9 @@ function extractBillNumber(id, title) {
     const cleanTitle = title.split(/[:(]/)[0].trim();
     if (cleanTitle.length <= 40) return cleanTitle;
   }
-  const parts = id.split("-");
-  if (parts.length >= 2) return parts.slice(1).join("-").toUpperCase();
+  // As DataContext reads it: drops the session suffix ("ky-hb1-2027s1" → "HB1")
+  const parsed = parseResearchId(id);
+  if (parsed) return parsed.billParts.join("-").toUpperCase();
   return id.toUpperCase();
 }
 
