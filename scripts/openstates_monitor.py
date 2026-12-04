@@ -560,18 +560,29 @@ def is_relevant_bill(bill):
     # Keywords that name a household income tax or benefit provision.
     relevant_keywords = [
         "income tax; reduce", "income tax; exclude",
-        "income tax rate", "tax bracket", "flat tax",
+        "income tax rate",
         "standard deduction",
         "eitc", "earned income tax credit", "earned income credit",
         "child tax credit", "child and dependent care", "child and dependent care credit",
         "personal exemption",
         "working families tax credit", "working families credit",
-        "snap benefit", "food stamp",
         "retirement income", "pension income", "pension exclusion",
         "social security benefits", "social security income",
         "renter's credit", "renters' credit", "renters credit", "rent rebate",
         "tip income", "qualified tips",
+        # Income tax credits for sales tax paid, which the sales tax
+        # exclusion below would otherwise drop: Maine's sales tax fairness
+        # credit, Idaho's grocery credit, Hawaii's food/excise tax credit and
+        # Colorado's sales tax refund.
+        "sales tax fairness credit", "grocery credit", "grocery sales tax credit",
+        "food/excise tax credit", "food excise tax credit", "sales tax refund",
+        "sales tax paid on groceries",
     ]
+
+    # Household keywords that sales tax bills also use ("exempts items
+    # purchased with SNAP benefits", "a flat tax on retail sales"). They keep
+    # a bill that has no sales tax keyword (see the order at the end).
+    weak_relevant_keywords = ["tax bracket", "flat tax", "snap benefit", "food stamp"]
 
     # Keywords that put a bill on the income tax without naming a household
     # provision. Broad on purpose (recall first; triage drops the noise). All
@@ -606,7 +617,7 @@ def is_relevant_bill(bill):
     # Keywords that indicate NOT relevant
     exclude_keywords = [
         # Business/corporate
-        "business tax credit", "tariff",
+        "business tax credit", "tariff", "unincorporated business",
         "enterprise zone", "investment tax credit",
         "franchise tax", "commercial", "employer tax credit",
         "industrial development", "business enterprises",
@@ -735,8 +746,10 @@ def is_relevant_bill(bill):
     # bill can pair a household provision with one ("earned income tax
     # credit; hemp processing credit", "reduces the individual income tax
     # rate and the sales tax rate"); a bill about only the industry or the
-    # sales tax still drops. Corporate and local tax exclusions stay above:
-    # those bills often use household words for a business or a local tax.
+    # sales tax, or with only broad income tax wording, still drops. A sales
+    # tax also drops a bill whose only household words are the weak ones.
+    # Corporate and local tax exclusions stay above: those bills often use
+    # household words for a business or a local tax.
     industry_credit_keywords = [
         "agricultural tax credit", "timber",
         "beginning farmer", "farmer tax credit", "carbon farming",
@@ -745,9 +758,7 @@ def is_relevant_bill(bill):
         "aviation fuel", "hydroelectric", "motor fuel",
     ]
     sales_tax_keywords = ["sales and use tax", "sales tax", "retail sales"]
-    late_exclude_keywords = (
-        production_credit_keywords + industry_credit_keywords + sales_tax_keywords
-    )
+    late_exclude_keywords = production_credit_keywords + industry_credit_keywords
     # "hemp" as a word: not Hempstead (NY), Hemphill (TX) or Hempfield (PA).
     late_exclude_words = ["hemp"]
 
@@ -778,6 +789,12 @@ def is_relevant_bill(bill):
     if any(p in title for p in OVERTIME_TAX_PHRASES) or (
         income_tax_context and "overtime" in title
     ):
+        return True
+
+    if any(kw in title for kw in sales_tax_keywords):
+        return False
+
+    if any(kw in title for kw in weak_relevant_keywords):
         return True
 
     if any(kw in title for kw in late_exclude_keywords) or _has_word(

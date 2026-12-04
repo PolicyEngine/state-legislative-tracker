@@ -226,9 +226,32 @@ def test_sessions_by_state_skips_non_states():
         # a bill only when it names no household provision.
         ("Earned income tax credit; sales and use tax exemption for groceries", True),
         ("Earned income tax credit; hemp processing credit", True),
+        ("Earned income tax credit; clean energy credit", True),
         ("Sales tax; exemption for diapers", False),
         ("Hemp; industrial hemp licensing", False),
         ("Personal income tax credit for hemp growers", False),
+        # Broad income tax wording and nothing more specific: only the late
+        # industry and sales tax exclusions drop these.
+        ("Personal income tax credit for timber harvesting", False),
+        ("Income tax credit for clean energy systems", False),
+        ("Income tax credit for retailers that collect sales tax", False),
+        # SNAP, food stamps, a flat tax and tax brackets also appear in sales
+        # tax bills, so a sales tax drops a bill whose only household words
+        # are these. Without a sales tax they still keep it.
+        ("Sales tax; exempts items purchased with SNAP benefits", False),
+        ("Sales and use tax; food stamp purchases exempt", False),
+        ("Sales tax; flat tax of 2 percent on retail sales", False),
+        ("Retail sales tax; tax bracket schedule for vendors", False),
+        ("Income tax; flat tax of 3.5 percent", True),
+        ("SNAP benefits; increase the minimum allotment", True),
+        # Income tax credits for sales tax paid are household provisions
+        # (ME, ID, HI, CO); a sales tax exemption is not.
+        ("Individual income tax; sales tax fairness credit; increase", True),
+        ("Personal income tax; grocery sales tax credit; increase", True),
+        ("Income tax credit for sales tax paid on groceries", True),
+        ("Grocery credit; increase the amount", True),
+        ("Food/excise tax credit; make refundable", True),
+        ("Sales tax refund; amounts by income tier", True),
         # "aca" is matched as a word, so "vacation", "academic" and "vacant"
         # no longer drop a bill; the ACA itself still does.
         ("Earned income tax credit; vacation pay", True),
@@ -239,6 +262,8 @@ def test_sessions_by_state_skips_non_states():
         # household wording.
         ("Corporate income tax rate; reduce", False),
         ("Income tax; local income tax; county option", False),
+        # New York City's unincorporated business tax credit is not modeled.
+        ("Personal income tax; unincorporated business income tax credit", False),
         # Short exclusions match as whole words or phrases, not inside other
         # words: these bills used to drop.
         (
@@ -360,7 +385,8 @@ def test_omnibus_bill_with_a_film_credit_stays_in():
 
 def test_omnibus_bill_with_a_sales_tax_change_stays_in():
     # The income tax rate cut keeps an omnibus bill that also cuts the sales
-    # tax (made-up text); a bill on the sales tax rate alone still drops.
+    # tax (made-up text). A sales tax bill whose only income tax wording is
+    # broad still drops.
     omnibus = {
         "title": "Relating to taxation",
         "abstracts": [
@@ -373,7 +399,12 @@ def test_omnibus_bill_with_a_sales_tax_change_stays_in():
     assert om.is_relevant_bill(omnibus) is True
     sales_only = {
         "title": "Relating to taxation",
-        "abstracts": [{"abstract": "Reduces the state sales tax rate."}],
+        "abstracts": [
+            {
+                "abstract": "Reduces the state sales tax rate and creates an "
+                "income tax credit for retailers that collect it."
+            }
+        ],
     }
     assert om.is_relevant_bill(sales_only) is False
 
