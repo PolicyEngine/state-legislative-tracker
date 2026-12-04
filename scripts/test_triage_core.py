@@ -299,6 +299,8 @@ def test_a_bill_page_without_bill_text_is_not_saved_as_text():
     "The People of the State of New York, represented in Senate and Assembly, do enact as follows:",
     "The General Assembly of the Commonwealth of Pennsylvania hereby enacts as follows:",
     "The People of the State of Michigan enact:",
+    "It is hereby enacted by the General Assembly of the State of Vermont:",
+    "It is enacted by the General Assembly as follows:",
     "SECTION 1. Section 48-7-20 is amended.",
     "Sec. 1. The rate is reduced.",
     "§ 1. Section 606 of the tax law is amended.",

@@ -372,12 +372,14 @@ def _decode(data: bytes, encoding: str | None) -> str:
 
 # A bill's text has an enacting clause or a first section. The clause takes
 # a few forms: "Be it enacted by ...", "... do enact as follows:" (CA, NY,
-# WI), "... hereby enacts as follows:" (PA), "... enact:" (MI). A
-# legislature's bill page (the import's fallback link when OpenStates lists
-# no version) has neither, only navigation and a title; a bare "enact" is not
-# enough, since such a page can have a menu item like "Enacted Legislation".
+# WI), "... hereby enacts as follows:" (PA), "... enact:" (MI), "It is
+# hereby enacted by ..." (VT), "It is enacted by ..." (RI). A legislature's
+# bill page (the import's fallback link when OpenStates lists no version)
+# has neither, only navigation and a title; a bare "enact" is not enough,
+# since such a page can have a menu item like "Enacted Legislation".
 _BILL_TEXT_MARKERS = re.compile(
     r"\bbe\s+it\s+enacted\b|\bdo(?:es)?\s+enact\b|\bhereby\s+enacts?\b|\benacts?\s*:"
+    r"|\bis\s+(?:hereby\s+)?enacted\b"
     r"|\b(?:section|sec\.)\s*1\b|§\s*1\b",
     re.I,
 )
