@@ -39,7 +39,8 @@ from scripts.db_schema import (
 
 ```python
 research_record = {
-    # bill_identity.research_id: "ut-sb60" before 2027, "va-hb979-2027" from 2027 on
+    # bill_identity.research_id: "ut-sb60" before 2027, "ky-hb1-2027" from 2027 on,
+    # "ky-hb1-2027s1" for a bill from the 2027 first special session
     "id": research_id(state, bill_number, session_name),
     "state": state,
     "type": "blog",  # or "dashboard", "tool"
