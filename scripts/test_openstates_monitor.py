@@ -211,6 +211,16 @@ def test_sessions_by_state_skips_non_states():
         ("No tax on overtime act", True),
         # The exclusions still apply to the broad "income tax credit".
         ("Income tax credit for film production", False),
+        # A film credit drops a bill only when nothing more specific than
+        # broad income tax wording matches.
+        ("Earned income tax credit; film production workers", True),
+        ("Income tax rate reduction; film production tax credit", True),
+        ("Child tax credit; film and television production credit", True),
+        ("Personal income tax credit for film production", False),
+        ("Income tax credit; film production; revise provisions", False),
+        # Only broad wording here, as in the film credit titles above, so the
+        # keywords cannot tell it from a film credit bill.
+        ("Relating to film production tax credit; income tax credit", False),
     ],
 )
 def test_relevance(title, expected):
@@ -241,6 +251,62 @@ def test_missouri_local_property_tax_credits_stay_out():
     }
     assert om.is_relevant_bill(vehicle) is False
     assert om.is_relevant_bill(home) is False
+    # Also with the jurisdiction OpenStates sends: the New York rule below
+    # does not reach Missouri.
+    missouri = {
+        "id": "ocd-jurisdiction/country:us/state:mo/government",
+        "name": "Missouri",
+    }
+    assert om.is_relevant_bill({**vehicle, "jurisdiction": missouri}) is False
+    assert om.is_relevant_bill({**home, "jurisdiction": missouri}) is False
+    assert om.is_relevant_bill({**home, "state": "MO"}) is False
+
+
+NEW_YORK = {
+    "id": "ocd-jurisdiction/country:us/state:ny/government",
+    "name": "New York",
+}
+
+
+def test_new_york_real_property_tax_credit_is_an_income_tax_credit():
+    # Title and summary of NY S7542 (2015-2016) as shown on nysenate.gov. The
+    # bill amends Tax Law 606, but neither text says "income tax" or "606".
+    text = "Relates to establishing the residential real property tax credit."
+    raw = {"title": text, "abstracts": [{"abstract": text}], "jurisdiction": NEW_YORK}
+    assert om.is_relevant_bill(raw) is True
+    # A normalized bill carries the state code instead of the jurisdiction.
+    normalized = {"title": text, "description": text, "state": "NY"}
+    assert om.is_relevant_bill(normalized) is True
+    # The short title form quoted in the #243 review.
+    short = {
+        "title": "Relates to the real property tax credit",
+        "jurisdiction": NEW_YORK,
+    }
+    assert om.is_relevant_bill(short) is True
+    # Without a state, the text alone still drops, as in Missouri.
+    assert om.is_relevant_bill({"title": text}) is False
+    # New York does not keep a personal property tax credit.
+    vehicle = {
+        "title": "Authorizes a personal property tax credit for disabled veterans",
+        "jurisdiction": NEW_YORK,
+    }
+    assert om.is_relevant_bill(vehicle) is False
+
+
+def test_omnibus_bill_with_a_film_credit_stays_in():
+    # An omnibus tax bill (made-up text): the income tax rate cut keeps it,
+    # although its abstract also creates a film production credit.
+    omnibus = {
+        "title": "Relating to taxation",
+        "abstracts": [
+            {
+                "abstract": "This act reduces the individual income tax rate from "
+                "4.95% to 4.5%. It also creates an income tax credit for qualified "
+                "film production expenses."
+            }
+        ],
+    }
+    assert om.is_relevant_bill(omnibus) is True
 
 
 class _Response:

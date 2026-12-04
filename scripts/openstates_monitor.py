@@ -514,6 +514,25 @@ OVERTIME_TAX_PHRASES = (
     "overtime subtraction",
 )
 
+# State-specific text that puts a bill on the personal income tax. New York
+# bills often have a short title such as "Relates to the real property tax
+# credit", and the summary need not cite section 606. In New York that credit
+# is an income tax credit (Tax Law 606(e)); in other states it is usually a
+# credit against a local property tax (see never_relevant).
+STATE_INCOME_TAX_CONTEXT = {
+    "NY": ("real property tax credit",),
+}
+
+
+def _bill_state(bill):
+    """Two-letter state code of a raw OpenStates bill (from its jurisdiction)
+    or a normalized one (its state); empty when the bill carries neither."""
+    if bill.get("state"):
+        return bill["state"].upper()
+    jurisdiction = bill.get("jurisdiction")
+    name = jurisdiction.get("name", "") if isinstance(jurisdiction, dict) else ""
+    return STATE_ABBR.get(name, "")
+
 
 def is_relevant_bill(bill):
     """
@@ -532,10 +551,8 @@ def is_relevant_bill(bill):
 
     title = (title_field + " " + desc_field + " " + abstract_text).lower()
 
-    # Keywords that indicate relevance (individual tax/benefits)
+    # Keywords that name a household income tax or benefit provision.
     relevant_keywords = [
-        "personal income tax", "individual income tax",
-        "state income tax",
         "income tax; reduce", "income tax; exclude",
         "income tax rate", "tax bracket", "flat tax",
         "standard deduction",
@@ -548,8 +565,13 @@ def is_relevant_bill(bill):
         "social security benefits", "social security income",
         "renter's credit", "renters' credit", "renters credit", "rent rebate",
         "tip income", "qualified tips",
-        # Broad on purpose (recall first; triage drops the noise). The
-        # exclusions below still apply, e.g. to film production credits.
+    ]
+
+    # Keywords that put a bill on the income tax without naming a household
+    # provision. Broad on purpose (recall first; triage drops the noise). All
+    # exclusions apply to them, including the production credits below.
+    broad_keywords = [
+        "personal income tax", "individual income tax", "state income tax",
         "income tax credit", "income tax exemption", "income tax deduction",
         "income tax rebate",
     ]
@@ -557,7 +579,8 @@ def is_relevant_bill(bill):
     # Local property tax credits (on a vehicle or a home's assessed value)
     # are out of scope even though they say "property tax credit". They are
     # dropped only when nothing in the text puts the bill on the income tax:
-    # New York's real property tax credit is an income tax credit.
+    # New York's real property tax credit is an income tax credit (see
+    # STATE_INCOME_TAX_CONTEXT).
     never_relevant = ["personal property tax", "real property tax credit"]
 
     # Phrases that name a household income tax or credit change outright.
@@ -584,10 +607,7 @@ def is_relevant_bill(bill):
         "thrift institution", "returnship", "phoenix employee",
         "businesses that develop", "local employment",
         "model management",
-        # Specific industry credits
-        "film tax credit", "film,", "film production", "postproduction",
-        "film and television", "television production",
-        "entertainment production",
+        # Specific industry credits (film and TV credits are below)
         "agricultural tax credit", "hemp", "timber",
         "beginning farmer", "farmer tax credit", "carbon farming",
         "farmers who use",
@@ -688,7 +708,20 @@ def is_relevant_bill(bill):
         "cannabis", "marijuana", "vapor product", "tobacco", "alcoholic beverages",
     ]
 
-    income_tax_context = any(m in title for m in INCOME_TAX_CONTEXT)
+    # Film and TV production credits are often income tax credits. They drop
+    # a bill that matches only broad_keywords ("Income tax credit for film
+    # production"), not one that also names a household provision: an
+    # omnibus bill that cuts the income tax rate, or an earned income tax
+    # credit for film workers.
+    production_credit_keywords = [
+        "film tax credit", "film,", "film production", "postproduction",
+        "film and television", "television production",
+        "entertainment production",
+    ]
+
+    income_tax_context = any(m in title for m in INCOME_TAX_CONTEXT) or any(
+        m in title for m in STATE_INCOME_TAX_CONTEXT.get(_bill_state(bill), ())
+    )
 
     if not income_tax_context and any(kw in title for kw in never_relevant):
         return False
@@ -706,6 +739,12 @@ def is_relevant_bill(bill):
         return False
 
     if any(kw in title for kw in relevant_keywords):
+        return True
+
+    if any(kw in title for kw in production_credit_keywords):
+        return False
+
+    if any(kw in title for kw in broad_keywords):
         return True
 
     return any(p in title for p in OVERTIME_TAX_PHRASES) or (
