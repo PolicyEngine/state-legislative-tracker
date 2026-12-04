@@ -347,6 +347,15 @@ def outcome_variables(outcome: str, state: str) -> list[str]:
     return [outcome]
 
 
+def map_variables(deps: dict) -> set[str]:
+    """Every variable the dependency map names, as a reader or in an edge."""
+    names = {v for readers in deps["readers"].values() for v in readers}
+    for variable, consumers in deps["consumers"].items():
+        names.add(variable)
+        names.update(consumers)
+    return names
+
+
 def kind_paths(kind: dict, state: str, deps: dict) -> list[str]:
     patterns = [p.format(st=state.lower()) for p in kind["params"]]
     return sorted(
@@ -408,10 +417,12 @@ def resolve(
     the trace records readers, an outcome stays only if the trace has a
     path from them to one of its outcome_variables, at any depth (an
     exclusion reaches state_income_tax 7 or 8 hops down, past the 6-hop
-    walk); the rest move to `unreached_outcomes`. Texas's school district
-    homestead exemption is traced but reaches no income tax variable, so
-    collections are no gap there. Fallback variables are not the state's
-    own, so a fallback kind keeps its outcomes (its gaps are untraced)."""
+    walk); the rest move to `unreached_outcomes`, and `unreached_variables`
+    lists, for each, the outcome variables the map has (Texas has no
+    tx_income_tax). Texas's school district homestead exemption is traced
+    but reaches no income tax variable, so collections are no gap there.
+    Fallback variables are not the state's own, so a fallback kind keeps its
+    outcomes (its gaps are untraced)."""
     if (kind is None) == (reform is None):
         raise ValueError("pass a kind or a reform, not both")
     unrecorded: list[dict] = []
@@ -449,11 +460,15 @@ def resolve(
             if kinds[name].get("recipients_note"):
                 notes.append(kinds[name]["recipients_note"])
     unreached: list[str] = []
+    unreached_variables: dict[str, list[str]] = {}
     if traced and outcomes:
         downstream = walk(readers, lambda v: deps["consumers"].get(v, ()), math.inf)
+        known = map_variables(deps)
         for outcome in sorted(outcomes):
-            if not any(v in downstream for v in outcome_variables(outcome, state)):
+            variables = outcome_variables(outcome, state)
+            if not any(v in downstream for v in variables):
                 unreached.append(outcome)
+                unreached_variables[outcome] = [v for v in variables if v in known]
                 del outcomes[outcome]
     moved = walk(readers, lambda v: deps["consumers"].get(v, ()), DOWNSTREAM_DEPTH)
     index = _inputs_index(deps)
@@ -471,6 +486,7 @@ def resolve(
         "key_inputs": key_inputs,
         "outcomes": outcomes,
         "unreached_outcomes": unreached,
+        "unreached_variables": unreached_variables,
         "notes": notes,
     }
 
@@ -990,6 +1006,7 @@ def lookup(
             "inputs": len(resolved["inputs"]),
             "outcomes": sorted(resolved["outcomes"]),
             "unreached_outcomes": resolved["unreached_outcomes"],
+            "unreached_variables": resolved["unreached_variables"],
             "notes": resolved["notes"],
         },
         "sources": source_versions(deps, release_data, national_data, scorecard, refs),
@@ -1035,6 +1052,8 @@ def sources_line(sources: dict | None) -> str:
         if model.get("package") and model.get("version")
         else ""
     )
+    if model.get("year"):
+        traced_on += f", trace year {model['year']}"
     generated = (deps.get("generated_at") or "unknown")[:10]
     built = scorecard.get("built") or "unknown"
     national = sources.get("national_release")
@@ -1105,6 +1124,36 @@ def resolution_lines(result: dict) -> list[str]:
     return lines
 
 
+def trace_year(result: dict):
+    """The year the dependency map traced (its model.year), or None."""
+    deps = (result.get("sources") or {}).get("dependency_map") or {}
+    model = deps.get("model") or result.get("dependency_map") or {}
+    return model.get("year")
+
+
+def not_moved_line(result: dict, outcome: str) -> str:
+    """The markdown line for an outcome the reform's readers do not reach.
+    It gives the trace year (a credit that joins the income tax in a later
+    year shows as not moved) and names only the outcome variables the map
+    has (unreached_variables; JSON from before that field names them all)."""
+    state = result["state"]
+    year = trace_year(result)
+    where = f"{state} in the {year} trace" if year else state
+    named = (result["resolved"].get("unreached_variables") or {}).get(
+        outcome, outcome_variables(outcome, state)
+    )
+    if not named:
+        return (
+            f"Not moved in {where}: the trace has no variable for the kind's "
+            f"outcome `{outcome}`, so it is not listed as a gap."
+        )
+    either = " or ".join(f"`{v}`" for v in named)
+    return (
+        f"Not moved in {where}: no path leads from this reform's readers to "
+        f"{either}, so the kind's outcome `{outcome}` is not listed as a gap."
+    )
+
+
 def to_markdown(result: dict) -> str:
     cal, sc = result["calibration"], result["scorecard"]
     kinds = ", ".join(result["kind_labels"]) or "no matching kind"
@@ -1146,13 +1195,7 @@ def to_markdown(result: dict) -> str:
     for note in result["resolved"]["notes"]:
         lines.append(f"- SNAP recipients: {note}.")
     for outcome in result["resolved"].get("unreached_outcomes") or []:
-        either = " or ".join(
-            f"`{v}`" for v in outcome_variables(outcome, result["state"])
-        )
-        lines += [
-            "",
-            f"Not moved in {result['state']}: the trace has no path from this reform's readers to {either}, so the kind's outcome `{outcome}` is not listed as a gap.",
-        ]
+        lines += ["", not_moved_line(result, outcome)]
     if sc["nearest"]:
         lines += [
             "",
@@ -1482,7 +1525,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.reform_json:
         # Checked before any download: an empty dict would otherwise give a
         # "not resolved" report that names no path.
-        reform = json.loads(Path(args.reform_json).read_text())
+        try:
+            reform = json.loads(Path(args.reform_json).read_text())
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise SystemExit(f"{args.reform_json}: {error}")
         if not isinstance(reform, dict):
             raise SystemExit(
                 f"{args.reform_json}: a reform dict is a JSON object of parameter path -> {{period: value}}"

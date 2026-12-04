@@ -402,12 +402,16 @@ def test_a_traced_kind_whose_readers_reach_no_income_tax_adds_no_outcome_gap(
     }
     # Its key inputs are still flagged.
     assert {g["subject"] for g in tx["gaps"]} >= {"real_estate_taxes", "age", "rent"}
+    # The map has no tx_income_tax, so the line names state_income_tax
+    # only, and it gives the year the map traced.
+    assert resolved["unreached_variables"] == {"state_income_tax": ["state_income_tax"]}
     text = rl.to_markdown(tx)
     assert (
-        "Not moved in TX: the trace has no path from this reform's readers to "
-        "`state_income_tax` or `tx_income_tax`, so the kind's outcome "
-        "`state_income_tax` is not listed as a gap."
+        "Not moved in TX in the 2026 trace: no path leads from this reform's "
+        "readers to `state_income_tax`, so the kind's outcome `state_income_tax` "
+        "is not listed as a gap."
     ) in text
+    assert "tx_income_tax" not in text
     # In a gap list, Texas falls to "untraced" through the income tax kinds it
     # does not have, and Georgia's traced exclusion keeps its count.
     rate = rl.lookup("TX", kind="income_tax_rate", **sources)
@@ -434,6 +438,7 @@ def test_an_outcome_past_the_six_hop_walk_still_counts(ga_retirement, sources):
     }
     assert resolved["unreached_outcomes"] == []
     assert ga_retirement["resolved"]["unreached_outcomes"] == []
+    assert ga_retirement["resolved"]["unreached_variables"] == {}
     assert "Not moved in GA" not in rl.to_markdown(ga_retirement)
 
 
@@ -471,6 +476,70 @@ def test_reaching_the_states_own_income_tax_counts_as_collections():
     assert ms["unreached_outcomes"] == []
     tx = rl.resolve("TX", deps, kinds, kind="cdcc")
     assert tx["outcomes"] == {} and tx["unreached_outcomes"] == ["state_income_tax"]
+    # Neither outcome variable is in this map.
+    assert tx["unreached_variables"] == {"state_income_tax": []}
+
+
+def test_the_not_moved_line_names_the_year_and_the_variables_the_map_has():
+    def line(resolved, sources=None):
+        result = {"state": "RI", "resolved": resolved, "sources": sources}
+        return rl.not_moved_line(result, "state_income_tax")
+
+    year = {"dependency_map": {"model": {"year": 2026}}}
+    assert line(
+        {"unreached_variables": {"state_income_tax": ["ri_income_tax"]}}, year
+    ) == (
+        "Not moved in RI in the 2026 trace: no path leads from this reform's "
+        "readers to `ri_income_tax`, so the kind's outcome `state_income_tax` "
+        "is not listed as a gap."
+    )
+    # A map with neither variable, and a map with no year.
+    assert line({"unreached_variables": {"state_income_tax": []}}) == (
+        "Not moved in RI: the trace has no variable for the kind's outcome "
+        "`state_income_tax`, so it is not listed as a gap."
+    )
+    # JSON saved before unreached_variables names both variables.
+    assert "`state_income_tax` or `ri_income_tax`" in line({}, year)
+
+
+def test_a_reform_dict_checks_the_outcome_on_the_readers_of_all_its_paths(sources):
+    period = {"2027-01-01.2100-12-31": 60}
+    # Texas's homestead exemption as a reform dict: traced, and its reader
+    # reaches no income tax variable, as with --kind.
+    tx_homestead = (
+        "gov.states.tx.tax.property.school_district_homestead_exemption.age_threshold"
+    )
+    tx = rl.lookup("TX", reform={tx_homestead: period}, **sources)
+    assert tx["kinds"] == ["property_tax_homestead"]
+    assert tx["resolved"]["status"] == "traced"
+    assert tx["resolved"]["outcomes"] == []
+    assert tx["resolved"]["unreached_outcomes"] == ["state_income_tax"]
+    assert not any(g["type"] == "untargeted outcome" for g in tx["gaps"])
+    assert "Not moved in TX in the 2026 trace" in rl.to_markdown(tx)
+
+    # The trace records no Georgia homestead parameter, so a copy of the map
+    # gets one (made up) whose reader reaches nothing. Alone it drops the
+    # outcome; with the flat rate, the readers of both paths are checked
+    # together and the rate's path reaches state_income_tax, so it stays.
+    ga_homestead = "gov.states.ga.tax.property.homestead_exemption.amount"
+    deps = dict(sources["deps"])
+    deps["readers"] = {**deps["readers"], ga_homestead: ["ga_homestead_exemption"]}
+    ga_sources = {**sources, "deps": deps}
+    alone = rl.lookup("GA", reform={ga_homestead: period}, **ga_sources)
+    assert alone["resolved"]["status"] == "traced"
+    assert alone["resolved"]["unreached_outcomes"] == ["state_income_tax"]
+    flat_rate = "gov.states.ga.tax.income.main.flat_rate"
+    mixed = rl.lookup(
+        "GA",
+        reform={ga_homestead: period, flat_rate: {"2027-01-01.2100-12-31": 0.04}},
+        **ga_sources,
+    )
+    assert mixed["resolved"]["status"] == "traced"
+    assert "property_tax_homestead" in mixed["kinds"]
+    assert "income_tax_rate" in mixed["kinds"]
+    assert mixed["resolved"]["outcomes"] == ["state_income_tax"]
+    assert mixed["resolved"]["unreached_outcomes"] == []
+    assert "Not moved" not in rl.to_markdown(mixed)
 
 
 def test_an_empty_reform_dict_is_rejected_before_any_download(monkeypatch, tmp_path):
@@ -490,6 +559,33 @@ def test_an_empty_reform_dict_is_rejected_before_any_download(monkeypatch, tmp_p
     with pytest.raises(SystemExit) as exit_info:
         rl.main(["--state", "KS", "--reform-json", str(listed)])
     assert "a reform dict is a JSON object" in exit_info.value.code
+
+
+@pytest.mark.parametrize(
+    "content, error",
+    [
+        ("{bad json", "Expecting property name enclosed in double quotes"),
+        ("", "Expecting value: line 1 column 1"),
+        (None, "No such file or directory"),
+    ],
+)
+def test_a_reform_file_that_cannot_be_read_exits_with_a_message(
+    monkeypatch, tmp_path, content, error
+):
+    def no_download(*args, **kwargs):
+        raise AssertionError("downloaded a source for an unreadable reform file")
+
+    for loader in ("load_dependency_map", "load_targets", "load_scorecard"):
+        monkeypatch.setattr(rl, loader, no_download)
+    path = tmp_path / "reform.json"
+    if content is not None:
+        path.write_text(content)
+    with pytest.raises(SystemExit) as exit_info:
+        rl.main(["--state", "KS", "--reform-json", str(path)])
+    # A message, not a traceback: exit status 1 with the path and the error.
+    assert isinstance(exit_info.value.code, str)
+    assert exit_info.value.code.startswith(f"{path}: ")
+    assert error in exit_info.value.code
 
 
 def test_aggregation_merges_states_and_reports_the_worst():
@@ -562,7 +658,7 @@ def test_results_record_the_version_of_each_source(ga_retirement):
         "national release `microcosm-us-2024-national/populace-us-2024-spm-20260915`"
         in line
     )
-    assert "generated 2026-10-15 on policyengine-us 2.2.1" in line
+    assert "generated 2026-10-15 on policyengine-us 2.2.1, trace year 2026;" in line
     assert "built 2026-11-26" in line
     assert line in rl.to_markdown(ga_retirement)
     assert line in rl.gaps_markdown([], ["GA"], sources)

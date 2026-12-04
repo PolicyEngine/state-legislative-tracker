@@ -41,7 +41,6 @@ link, which App v3's bill overview shows.
 
 import os
 import sys
-import json
 import hashlib
 import argparse
 import time
@@ -711,8 +710,8 @@ def is_relevant_bill(bill):
     # Film and TV production credits are often income tax credits. They drop
     # a bill that matches only broad_keywords ("Income tax credit for film
     # production"), not one that also names a household provision: an
-    # omnibus bill that cuts the income tax rate, or an earned income tax
-    # credit for film workers.
+    # omnibus bill that cuts the income tax rate or exempts overtime, or an
+    # earned income tax credit for film workers.
     production_credit_keywords = [
         "film tax credit", "film,", "film production", "postproduction",
         "film and television", "television production",
@@ -741,15 +740,17 @@ def is_relevant_bill(bill):
     if any(kw in title for kw in relevant_keywords):
         return True
 
+    # An overtime exclusion is a household provision too, so it also keeps a
+    # bill that has a production credit.
+    if any(p in title for p in OVERTIME_TAX_PHRASES) or (
+        income_tax_context and "overtime" in title
+    ):
+        return True
+
     if any(kw in title for kw in production_credit_keywords):
         return False
 
-    if any(kw in title for kw in broad_keywords):
-        return True
-
-    return any(p in title for p in OVERTIME_TAX_PHRASES) or (
-        income_tax_context and "overtime" in title
-    )
+    return any(kw in title for kw in broad_keywords)
 
 
 # ============== Supabase Functions ==============

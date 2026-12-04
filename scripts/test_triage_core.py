@@ -291,6 +291,11 @@ def test_a_bill_page_without_bill_text_is_not_saved_as_text():
     # A menu item such as "Enacted Legislation" is not an enacting clause.
     menu = page.replace("<nav>", "<nav>Enacted Legislation Vetoed Bills ")
     assert tc.fetch_bill_text("https://legis.ga.gov/bill/12", session=Session(Resp(menu, "text/html"))) is None
+    # Nor is a digest sentence that says "is enacted" without the clause's "It".
+    for digest in ("If this bill is enacted, the state would lose revenue.",
+                   "The measure is enacted into law (Act 45)."):
+        summary = page.replace("Status:", digest + " Status:")
+        assert tc.fetch_bill_text("https://legis.ga.gov/bill/12", session=Session(Resp(summary, "text/html"))) is None
 
 
 @pytest.mark.parametrize("clause", [
@@ -299,6 +304,8 @@ def test_a_bill_page_without_bill_text_is_not_saved_as_text():
     "The People of the State of New York, represented in Senate and Assembly, do enact as follows:",
     "The General Assembly of the Commonwealth of Pennsylvania hereby enacts as follows:",
     "The People of the State of Michigan enact:",
+    "It is hereby enacted by the General Assembly of the State of Vermont:",
+    "It is enacted by the General Assembly as follows:",
     "SECTION 1. Section 48-7-20 is amended.",
     "Sec. 1. The rate is reduced.",
     "§ 1. Section 606 of the tax law is amended.",

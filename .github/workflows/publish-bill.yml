@@ -53,10 +53,14 @@ jobs:
       # reaches the shell and Python only through environment variables,
       # never pasted into a script, and must be a plain research id. A manual
       # run reads the PR from the API and checks that it is a merged
-      # bill-review PR into main.
+      # bill-review PR into main. The checks test the whole value with bash's
+      # [[ =~ ]] (grep would pass a value with one good line), in the C locale
+      # so [a-z] means ASCII a to z.
       - name: Read the review PR
         id: pr
+        shell: bash
         env:
+          LC_ALL: C
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           INPUT_PR: ${{ inputs.pr }}
@@ -65,7 +69,7 @@ jobs:
           MERGED_AT: ${{ github.event.pull_request.merged_at }}
         run: |
           if [ "$EVENT" = "workflow_dispatch" ]; then
-            if ! printf '%s' "$INPUT_PR" | grep -Eq '^[0-9]+$'; then
+            if ! [[ "$INPUT_PR" =~ ^[0-9]+$ ]]; then
               echo "::error::pr must be a PR number, not: $INPUT_PR"
               exit 1
             fi
@@ -85,7 +89,7 @@ jobs:
             echo "Could not extract reform ID from branch: $BRANCH"
             exit 1
           fi
-          if ! printf '%s' "$REFORM_ID" | grep -Eq '^[a-z0-9][a-z0-9-]*$'; then
+          if ! [[ "$REFORM_ID" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
             echo "Reform ID is not a plain research id: $REFORM_ID"
             exit 1
           fi
@@ -138,10 +142,31 @@ jobs:
               sys.exit(1)
           EOF
 
+  # The deploy pre-renders the pages from Supabase (modal_app.py runs
+  # scripts/prerender.mjs), so two deploys at once can finish in the wrong
+  # order and leave out the later bill. Deploys run one at a time: GitHub
+  # keeps one pending run per group and cancels an older pending one, which
+  # is safe because the newest deploy reads every published row. The
+  # publish job has no group, so no Supabase write is cancelled. A job with
+  # `needs` runs only when the job it needs succeeded.
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: publish-bill-deploy
+      cancel-in-progress: false
+    steps:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
           ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
 
       - name: Install Modal
         run: pip install modal
