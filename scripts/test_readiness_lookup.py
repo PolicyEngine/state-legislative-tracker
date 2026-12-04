@@ -8,7 +8,8 @@ cut from the calibration dashboard (ACS local-area release and the national
 default), App v3's traced dependency map and the scorecard feed on
 2026-12-03. readiness_lookup.cut_fixtures says what each slice keeps:
 Georgia's targets and claims, the Georgia retirement-exclusion part of the
-map, and every state's recorded income tax rate paths.
+map (with the path on to state_income_tax), the Texas homestead readers,
+and every state's recorded income tax rate paths.
 test_the_fixtures_are_what_cut_fixtures_makes checks that they still are. No
 test touches the network. Run with:
 
@@ -378,6 +379,117 @@ def test_gaps_of_an_untraced_kind_are_marked_and_left_out_of_the_count(
         "| uncalibrated input | rent: the credit depends on rent paid | none (+1 untraced) |"
         in text
     )
+
+
+def test_a_traced_kind_whose_readers_reach_no_income_tax_adds_no_outcome_gap(
+    sources, ga_retirement
+):
+    # Texas has no income tax. Its school district homestead exemption is
+    # traced, but its readers reach no income tax variable, so collections
+    # are not a gap there.
+    tx = rl.lookup("TX", kind="property_tax_homestead", **sources)
+    resolved = tx["resolved"]
+    assert resolved["status"] == "traced" and resolved["traced"]
+    assert resolved["readers"] == [
+        "tx_over_65_or_disabled_school_district_homestead_exemption_eligible"
+    ]
+    assert resolved["moved"] == 2
+    assert resolved["outcomes"] == []
+    assert resolved["unreached_outcomes"] == ["state_income_tax"]
+    assert not any(g["type"] == "untargeted outcome" for g in tx["gaps"])
+    assert "state_income_tax" not in {
+        u["variable"] for u in tx["calibration"]["untargeted"]
+    }
+    # Its key inputs are still flagged.
+    assert {g["subject"] for g in tx["gaps"]} >= {"real_estate_taxes", "age", "rent"}
+    text = rl.to_markdown(tx)
+    assert (
+        "Not moved in TX: the trace has no path from this reform's readers to "
+        "`state_income_tax` or `tx_income_tax`, so the kind's outcome "
+        "`state_income_tax` is not listed as a gap."
+    ) in text
+    # In a gap list, Texas falls to "untraced" through the income tax kinds it
+    # does not have, and Georgia's traced exclusion keeps its count.
+    rate = rl.lookup("TX", kind="income_tax_rate", **sources)
+    assert rate["resolved"]["status"] == "fallback"
+    rows = {
+        (r["type"], r["subject"]): r
+        for r in rl.aggregate_gaps(tx["gaps"] + rate["gaps"] + ga_retirement["gaps"])
+    }
+    collections = rows[("untargeted outcome", "state_income_tax")]
+    assert collections["states"] == ["GA"]
+    assert collections["untraced_states"] == ["TX"]
+    assert "property_tax_homestead" not in collections["kinds"]
+
+
+def test_an_outcome_past_the_six_hop_walk_still_counts(ga_retirement, sources):
+    # Georgia's exclusion reaches state_income_tax 8 hops down, past the
+    # 6-hop walk that lists what a reform moves.
+    resolved = rl.resolve(
+        "GA", sources["deps"], sources["kinds"], kind="retirement_exclusion"
+    )
+    assert "state_income_tax" not in resolved["moved"]
+    assert resolved["outcomes"] == {
+        "state_income_tax": "collections, the total an exclusion lowers"
+    }
+    assert resolved["unreached_outcomes"] == []
+    assert ga_retirement["resolved"]["unreached_outcomes"] == []
+    assert "Not moved in GA" not in rl.to_markdown(ga_retirement)
+
+
+def test_reaching_the_states_own_income_tax_counts_as_collections():
+    # Mississippi's credits reach ms_income_tax, which the trace does not
+    # link to state_income_tax; collections still count. A reader that
+    # reaches neither does not.
+    kinds = {
+        "cdcc": {
+            "label": "Child and dependent care credit",
+            "params": ["gov.states.{st}.tax.income.credits.cdcc*"],
+            "key_inputs": {},
+            "outcomes": {"state_income_tax": "why"},
+        }
+    }
+    deps = {
+        "readers": {
+            "gov.states.ms.tax.income.credits.cdcc.match": ["ms_cdcc_potential"],
+            "gov.states.tx.tax.income.credits.cdcc.match": ["tx_cdcc"],
+        },
+        "consumers": {
+            "ms_cdcc_potential": ["ms_cdcc"],
+            "ms_cdcc": ["ms_non_refundable_credits"],
+            "ms_non_refundable_credits": ["ms_income_tax"],
+            "tx_cdcc": ["taxsim_state_cdcc"],
+        },
+    }
+    assert rl.outcome_variables("state_income_tax", "MS") == [
+        "state_income_tax",
+        "ms_income_tax",
+    ]
+    assert rl.outcome_variables("snap", "MS") == ["snap"]
+    ms = rl.resolve("MS", deps, kinds, kind="cdcc")
+    assert list(ms["outcomes"]) == ["state_income_tax"]
+    assert ms["unreached_outcomes"] == []
+    tx = rl.resolve("TX", deps, kinds, kind="cdcc")
+    assert tx["outcomes"] == {} and tx["unreached_outcomes"] == ["state_income_tax"]
+
+
+def test_an_empty_reform_dict_is_rejected_before_any_download(monkeypatch, tmp_path):
+    def no_download(*args, **kwargs):
+        raise AssertionError("downloaded a source for an empty reform dict")
+
+    for loader in ("load_dependency_map", "load_targets", "load_scorecard"):
+        monkeypatch.setattr(rl, loader, no_download)
+    empty = tmp_path / "reform.json"
+    empty.write_text("{}")
+    with pytest.raises(SystemExit) as exit_info:
+        rl.main(["--state", "KS", "--reform-json", str(empty)])
+    # A message for the exit code means status 1 and the message on stderr.
+    assert exit_info.value.code == f"{empty}: the reform dict has no parameter paths"
+    listed = tmp_path / "list.json"
+    listed.write_text('["gov.states.ks.tax.income.rates.other"]')
+    with pytest.raises(SystemExit) as exit_info:
+        rl.main(["--state", "KS", "--reform-json", str(listed)])
+    assert "a reform dict is a JSON object" in exit_info.value.code
 
 
 def test_aggregation_merges_states_and_reports_the_worst():
