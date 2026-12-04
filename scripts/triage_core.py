@@ -376,10 +376,12 @@ def _decode(data: bytes, encoding: str | None) -> str:
 # hereby enacted by ..." (VT), "It is enacted by ..." (RI). A legislature's
 # bill page (the import's fallback link when OpenStates lists no version)
 # has neither, only navigation and a title; a bare "enact" is not enough,
-# since such a page can have a menu item like "Enacted Legislation".
+# since such a page can have a menu item like "Enacted Legislation", and the
+# VT/RI clause is anchored on "it", since a digest can say "If this bill is
+# enacted, ..." or "The measure is enacted into law".
 _BILL_TEXT_MARKERS = re.compile(
     r"\bbe\s+it\s+enacted\b|\bdo(?:es)?\s+enact\b|\bhereby\s+enacts?\b|\benacts?\s*:"
-    r"|\bis\s+(?:hereby\s+)?enacted\b"
+    r"|\bit\s+is\s+(?:hereby\s+)?enacted\b"
     r"|\b(?:section|sec\.)\s*1\b|§\s*1\b",
     re.I,
 )
