@@ -222,6 +222,23 @@ def test_sessions_by_state_skips_non_states():
         # Only broad wording here, as in the film credit titles above, so the
         # keywords cannot tell it from a film credit bill.
         ("Relating to film production tax credit; income tax credit", False),
+        # Industry credits and sales taxes work as film credits do: they drop
+        # a bill only when it names no household provision.
+        ("Earned income tax credit; sales and use tax exemption for groceries", True),
+        ("Earned income tax credit; hemp processing credit", True),
+        ("Sales tax; exemption for diapers", False),
+        ("Hemp; industrial hemp licensing", False),
+        ("Personal income tax credit for hemp growers", False),
+        # "aca" is matched as a word, so "vacation", "academic" and "vacant"
+        # no longer drop a bill; the ACA itself still does.
+        ("Earned income tax credit; vacation pay", True),
+        ("Child tax credit; academic year", True),
+        ("Earned income tax credit; vacant property", True),
+        ("Income tax credit; ACA premium assistance", False),
+        # Corporate and local tax exclusions still come first, even with
+        # household wording.
+        ("Corporate income tax rate; reduce", False),
+        ("Income tax; local income tax; county option", False),
     ],
 )
 def test_relevance(title, expected):
@@ -319,6 +336,26 @@ def test_omnibus_bill_with_a_film_credit_stays_in():
         ],
     }
     assert om.is_relevant_bill(overtime) is True
+
+
+def test_omnibus_bill_with_a_sales_tax_change_stays_in():
+    # The income tax rate cut keeps an omnibus bill that also cuts the sales
+    # tax (made-up text); a bill on the sales tax rate alone still drops.
+    omnibus = {
+        "title": "Relating to taxation",
+        "abstracts": [
+            {
+                "abstract": "Reduces the individual income tax rate and the "
+                "sales tax rate."
+            }
+        ],
+    }
+    assert om.is_relevant_bill(omnibus) is True
+    sales_only = {
+        "title": "Relating to taxation",
+        "abstracts": [{"abstract": "Reduces the state sales tax rate."}],
+    }
+    assert om.is_relevant_bill(sales_only) is False
 
 
 class _Response:

@@ -40,6 +40,7 @@ link, which App v3's bill overview shows.
 """
 
 import os
+import re
 import sys
 import hashlib
 import argparse
@@ -568,7 +569,8 @@ def is_relevant_bill(bill):
 
     # Keywords that put a bill on the income tax without naming a household
     # provision. Broad on purpose (recall first; triage drops the noise). All
-    # exclusions apply to them, including the production credits below.
+    # exclusions apply to them, including the production credits, industry
+    # credits and sales taxes below.
     broad_keywords = [
         "personal income tax", "individual income tax", "state income tax",
         "income tax credit", "income tax exemption", "income tax deduction",
@@ -606,12 +608,8 @@ def is_relevant_bill(bill):
         "thrift institution", "returnship", "phoenix employee",
         "businesses that develop", "local employment",
         "model management",
-        # Specific industry credits (film and TV credits are below)
-        "agricultural tax credit", "hemp", "timber",
-        "beginning farmer", "farmer tax credit", "carbon farming",
-        "farmers who use",
-        "clean energy", "energy production", "energy investment",
-        "aviation fuel", "hydroelectric", "motor fuel",
+        # Industry credits, film and TV credits and sales taxes are below:
+        # they drop only bills that name no household provision.
         # Local/property taxes
         "ad valorem", "county;", "city of",
         "school district", "municipal",
@@ -620,8 +618,6 @@ def is_relevant_bill(bill):
         "housing tax credit", "low income housing", "lihtc",
         "at-risk development", "housing development fund",
         "rent stabiliz", "maximum rent",
-        # Sales and use tax
-        "sales and use tax", "sales tax", "retail sales",
         # Charitable/donation credits
         "law enforcement", "contributions to", "foster child support",
         "qualified education expense", "education expense tax credit",
@@ -639,7 +635,7 @@ def is_relevant_bill(bill):
         "medicaid", "teledentistry", "dentist", "dental",
         "certificate of need", "rural hospital", "sickle cell",
         "fertility", "peachcare",
-        "health insurance affordability", "aca", "marketplace",
+        "health insurance affordability", "marketplace",
         # Education
         "quality basic education", "educational opportunity",
         "every student act", "school choice", "school voucher",
@@ -707,6 +703,10 @@ def is_relevant_bill(bill):
         "cannabis", "marijuana", "vapor product", "tobacco", "alcoholic beverages",
     ]
 
+    # Whole words that indicate NOT relevant, where a substring would match
+    # other words ("aca" is in "vacation", "academic" and "vacant").
+    exclude_words = re.compile(r"\baca\b")
+
     # Film and TV production credits are often income tax credits. They drop
     # a bill that matches only broad_keywords ("Income tax credit for film
     # production"), not one that also names a household provision: an
@@ -717,6 +717,24 @@ def is_relevant_bill(bill):
         "film and television", "television production",
         "entertainment production",
     ]
+
+    # Other industry credits and sales taxes work the same way. An omnibus
+    # bill can pair a household provision with one ("earned income tax
+    # credit; hemp processing credit", "reduces the individual income tax
+    # rate and the sales tax rate"); a bill about only the industry or the
+    # sales tax still drops. Corporate and local tax exclusions stay above:
+    # those bills often use household words for a business or a local tax.
+    industry_credit_keywords = [
+        "agricultural tax credit", "hemp", "timber",
+        "beginning farmer", "farmer tax credit", "carbon farming",
+        "farmers who use",
+        "clean energy", "energy production", "energy investment",
+        "aviation fuel", "hydroelectric", "motor fuel",
+    ]
+    sales_tax_keywords = ["sales and use tax", "sales tax", "retail sales"]
+    late_exclude_keywords = (
+        production_credit_keywords + industry_credit_keywords + sales_tax_keywords
+    )
 
     income_tax_context = any(m in title for m in INCOME_TAX_CONTEXT) or any(
         m in title for m in STATE_INCOME_TAX_CONTEXT.get(_bill_state(bill), ())
@@ -734,20 +752,20 @@ def is_relevant_bill(bill):
         # exclusions still do.
         exclude_keywords = [kw for kw in exclude_keywords if kw != "property tax"]
 
-    if any(kw in title for kw in exclude_keywords):
+    if any(kw in title for kw in exclude_keywords) or exclude_words.search(title):
         return False
 
     if any(kw in title for kw in relevant_keywords):
         return True
 
     # An overtime exclusion is a household provision too, so it also keeps a
-    # bill that has a production credit.
+    # bill that has a production or industry credit or a sales tax.
     if any(p in title for p in OVERTIME_TAX_PHRASES) or (
         income_tax_context and "overtime" in title
     ):
         return True
 
-    if any(kw in title for kw in production_credit_keywords):
+    if any(kw in title for kw in late_exclude_keywords):
         return False
 
     return any(kw in title for kw in broad_keywords)
