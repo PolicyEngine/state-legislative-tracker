@@ -576,13 +576,20 @@ def is_relevant_bill(bill):
         # Colorado's sales tax refund.
         "sales tax fairness credit", "grocery credit", "grocery sales tax credit",
         "food/excise tax credit", "food excise tax credit", "sales tax refund",
-        "sales tax paid on groceries",
+        "sales tax paid on groceries", "food sales tax credit",
     ]
 
     # Household keywords that sales tax bills also use ("exempts items
     # purchased with SNAP benefits", "a flat tax on retail sales"). They keep
     # a bill that has no sales tax keyword (see the order at the end).
     weak_relevant_keywords = ["tax bracket", "flat tax", "snap benefit", "food stamp"]
+
+    # Generic names for an income tax credit for sales tax paid. Business
+    # bills use them too, so they keep a bill only when it also names the
+    # income tax (Oklahoma's sales tax relief credit, a low-income sales tax
+    # credit). Kansas's "food sales tax credit" is specific enough to be a
+    # household keyword above.
+    income_tax_sales_tax_credits = ["sales tax credit", "sales tax relief credit"]
 
     # Keywords that put a bill on the income tax without naming a household
     # provision. Broad on purpose (recall first; triage drops the noise). All
@@ -617,7 +624,11 @@ def is_relevant_bill(bill):
     # Keywords that indicate NOT relevant
     exclude_keywords = [
         # Business/corporate
-        "business tax credit", "tariff", "unincorporated business",
+        # New York City's unincorporated business tax, not every mention of
+        # an unincorporated business ("earned income tax credit; income from
+        # an unincorporated business" stays).
+        "business tax credit", "tariff",
+        "unincorporated business tax", "unincorporated business income tax",
         "enterprise zone", "investment tax credit",
         "franchise tax", "commercial", "employer tax credit",
         "industrial development", "business enterprises",
@@ -788,6 +799,17 @@ def is_relevant_bill(bill):
     # bill that has a production or industry credit or a sales tax.
     if any(p in title for p in OVERTIME_TAX_PHRASES) or (
         income_tax_context and "overtime" in title
+    ):
+        return True
+
+    # With the income tax named, the weak keywords and income tax credits
+    # for sales tax paid are household provisions even beside a sales tax:
+    # a tax swap ("replaces income tax brackets with a flat tax and raises
+    # the sales tax"), or a sales tax credit claimed on the income tax return
+    # under another name ("sales tax relief credit; individual income tax").
+    if "income tax" in title and (
+        any(kw in title for kw in weak_relevant_keywords)
+        or any(kw in title for kw in income_tax_sales_tax_credits)
     ):
         return True
 

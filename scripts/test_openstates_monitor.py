@@ -244,6 +244,18 @@ def test_sessions_by_state_skips_non_states():
         ("Retail sales tax; tax bracket schedule for vendors", False),
         ("Income tax; flat tax of 3.5 percent", True),
         ("SNAP benefits; increase the minimum allotment", True),
+        # With the income tax named, a weak keyword keeps a tax swap bill
+        # even beside a sales tax.
+        ("Individual income tax; flat tax; increases sales tax", True),
+        (
+            "Relating to taxation; replaces income tax brackets with a flat tax "
+            "and raises the sales tax",
+            True,
+        ),
+        (
+            "Personal income tax; consolidates tax brackets; sales and use tax on services",
+            True,
+        ),
         # Income tax credits for sales tax paid are household provisions
         # (ME, ID, HI, CO); a sales tax exemption is not.
         ("Individual income tax; sales tax fairness credit; increase", True),
@@ -252,6 +264,12 @@ def test_sessions_by_state_skips_non_states():
         ("Grocery credit; increase the amount", True),
         ("Food/excise tax credit; make refundable", True),
         ("Sales tax refund; amounts by income tier", True),
+        # Other names for the same credit: Kansas's food sales tax credit,
+        # and generic names that need the income tax beside them.
+        ("Kansas food sales tax credit; increase", True),
+        ("Sales tax relief credit; individual income tax; Oklahoma", True),
+        ("Personal income tax; sales tax credit for low-income households", True),
+        ("Sales tax credit for vendors; timely filing", False),
         # "aca" is matched as a word, so "vacation", "academic" and "vacant"
         # no longer drop a bill; the ACA itself still does.
         ("Earned income tax credit; vacation pay", True),
@@ -264,6 +282,10 @@ def test_sessions_by_state_skips_non_states():
         ("Income tax; local income tax; county option", False),
         # New York City's unincorporated business tax credit is not modeled.
         ("Personal income tax; unincorporated business income tax credit", False),
+        ("Unincorporated business tax; New York City; rate", False),
+        # Other mentions of an unincorporated business keep the bill.
+        ("Earned income tax credit; income from an unincorporated business", True),
+        ("Child tax credit; unincorporated business owners", True),
         # Short exclusions match as whole words or phrases, not inside other
         # words: these bills used to drop.
         (
