@@ -6,6 +6,7 @@ compare_estimates.py). Everything is mocked: no network, no credential.
 
 import copy
 import json
+import re
 import sys
 import types
 import uuid
@@ -345,7 +346,7 @@ def test_bill_values_never_reach_a_url_path(call):
 
 
 def test_report_record_and_saved_report():
-    owner = pa.owner_for("ga-hb12-2027")
+    owner = str(uuid.uuid4())
     saved_id = str(uuid.uuid4())
     session = FakeSession(
         {
@@ -411,7 +412,6 @@ def test_report_record_and_saved_report():
         pa.PublicAPI.report_url("us", saved_id)
         == f"https://policyengine.org/us/report/{saved_id}"
     )
-    assert pa.owner_for("ga-hb12-2027") == owner  # stable per bill
 
 
 # ============== mapping ==============
@@ -552,6 +552,8 @@ class FakeAPI:
     report_url = staticmethod(pa.PublicAPI.report_url)
 
 
+OWNER = "5d1c9e7a-3b2f-4c6d-9e8f-7a6b5c4d3e2f"
+
 REFORM = {
     "id": "ga-hb12-2027",
     "state": "GA",
@@ -562,13 +564,13 @@ REFORM = {
 
 def test_score_runs_each_year_and_saves_one_report():
     api = FakeAPI()
-    scored = sv.score(api, REFORM, [2027, 2028], log=lambda *a: None)
+    scored = sv.score(api, REFORM, [2027, 2028], owner=OWNER, log=lambda *a: None)
     assert ("economy", 98765, 0, "state/ga", 2027) in api.calls
     assert ("economy", 98765, 0, "state/ga", 2028) in api.calls
     # The baseline simulation uses the stored current-law policy (2).
     assert ("simulation", "state/ga", 2) in api.calls
     assert ("report", 502, 505, 2027) in api.calls
-    assert ("saved", 601, pa.owner_for("ga-hb12-2027")) in api.calls
+    assert ("saved", 601, OWNER) in api.calls
     record = sv.record_for(
         REFORM,
         scored,
@@ -665,6 +667,229 @@ def test_write_sets_the_report_link_and_falls_back_before_migration_010(capsys):
     assert db.log[-1][0] == "reform_impacts"
     assert db.log[-1][2]["model_notes"]["app_report_url"] == scored["app_report_url"]
     assert "010_add_app_v3_bill_fields.sql" in capsys.readouterr().out
+
+
+# ============== the saved report's owner ==============
+
+
+class OwnerQuery:
+    def __init__(self, db, table):
+        self.db, self.table, self.op, self.filters = db, table, None, {}
+
+    def select(self, columns):
+        self.op = ("select", columns)
+        return self
+
+    def eq(self, column, value):
+        self.filters[column] = value
+        return self
+
+    def upsert(self, row, **kwargs):
+        self.op = ("upsert", row, kwargs)
+        return self
+
+    def update(self, data):
+        self.op = ("update", data)
+        return self
+
+    def execute(self):
+        db = self.db
+        db.log.append((self.table, self.op[0], self.op[1:], dict(self.filters)))
+        failure = db.error(self.op) if db.error else None
+        if failure:
+            raise failure
+        if self.table == "app_report_owners":
+            if self.op[0] == "select":
+                row = db.owners.get(self.filters["reform_id"])
+                return types.SimpleNamespace(data=[{"owner_uuid": row}] if row else [])
+            if self.op[0] == "upsert":
+                row, kwargs = self.op[1], self.op[2]
+                assert kwargs == {"on_conflict": "reform_id", "ignore_duplicates": True}
+                if db.racer:  # another run stores its owner first
+                    db.owners.setdefault(row["reform_id"], db.racer)
+                db.owners.setdefault(row["reform_id"], row["owner_uuid"])
+                return types.SimpleNamespace(data=[])
+        if self.table == "research" and self.op[0] == "select":
+            return types.SimpleNamespace(
+                data=[{"id": "ga-hb12-2027", "state": "GA", "title": "GA HB 12"}]
+            )
+        if self.table == "reform_impacts" and self.op[0] == "select":
+            return types.SimpleNamespace(
+                data=[
+                    {
+                        "reform_params": REFORM["reform"],
+                        "baseline_params": {
+                            "gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0499}
+                        },
+                        "model_notes": {},
+                    }
+                ]
+            )
+        return types.SimpleNamespace(data=[])
+
+
+class OwnerDB:
+    def __init__(self, owners=None, error=None, racer=None):
+        self.owners, self.error, self.racer, self.log = (
+            dict(owners or {}),
+            error,
+            racer,
+            [],
+        )
+
+    def table(self, name):
+        return OwnerQuery(self, name)
+
+
+def test_a_bill_gets_a_random_owner_once_and_keeps_it():
+    db = OwnerDB()
+    owner = sv.report_owner(db, "ga-hb12-2027")
+    assert uuid.UUID(owner).version == 4
+    assert db.owners == {"ga-hb12-2027": owner}
+    # The next run reads it back and stores nothing.
+    writes = len(db.log)
+    assert sv.report_owner(db, "ga-hb12-2027") == owner
+    assert [entry[1] for entry in db.log[writes:]] == ["select"]
+
+
+def test_an_owner_cant_be_worked_out_from_the_reform_id():
+    # The old derivation from the public reform ID, which anyone could repeat.
+    derived = str(uuid.uuid5(uuid.NAMESPACE_URL, "policyengine-tracker:ga-hb12-2027"))
+    owners = {sv.report_owner(OwnerDB(), "ga-hb12-2027") for _ in range(5)}
+    assert len(owners) == 5 and derived not in owners
+    assert not hasattr(pa, "owner_for")
+
+
+def test_two_runs_at_once_share_the_first_owner_stored():
+    first = str(uuid.uuid4())
+    db = OwnerDB(racer=first)
+    assert sv.report_owner(db, "ga-hb12-2027") == first
+
+
+def test_no_owners_table_stops_before_saving(capsys):
+    def missing(op):
+        return Exception(
+            "{'code': 'PGRST205', 'message': \"Could not find the table "
+            "'public.app_report_owners' in the schema cache\"}"
+        )
+
+    with pytest.raises(SystemExit) as stop:
+        sv.report_owner(OwnerDB(error=missing), "ga-hb12-2027")
+    assert "014_add_app_report_owners.sql" in str(stop.value)
+
+
+def test_a_database_error_never_repeats_the_owner():
+    def refused(op):
+        if op[0] == "upsert":
+            return Exception(
+                f"Failing row contains (ga-hb12-2027, {op[1]['owner_uuid']})"
+            )
+        return None
+
+    with pytest.raises(RuntimeError) as err:
+        sv.report_owner(OwnerDB(error=refused), "ga-hb12-2027")
+    assert "<owner>" in str(err.value)
+    assert not re.search(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+        str(err.value),
+    )
+    assert err.value.__cause__ is None and err.value.__suppress_context__
+
+
+def test_without_an_owner_each_saved_report_gets_a_random_one():
+    saved = []
+
+    class Session(FakeSession):
+        def request(self, method, url, **kwargs):
+            if url.endswith("/v2/user-reports"):
+                saved.append(kwargs["headers"]["PolicyEngine-Unauthenticated-User"])
+                return Response(
+                    201, {"status": "ok", "result": {"item": {"id": str(uuid.uuid4())}}}
+                )
+            return super().request(method, url, **kwargs)
+
+    api, _ = api_with(Session())
+    api.save_user_report("us", 601)
+    api.save_user_report("us", 601)
+    assert len(set(saved)) == 2
+    assert all(uuid.UUID(owner).version == 4 for owner in saved)
+
+
+def test_write_run_saves_under_the_stored_owner_and_never_prints_it(
+    monkeypatch, capsys, tmp_path
+):
+    api = FakeAPI()
+    db = OwnerDB()
+    monkeypatch.setattr(sv.PublicAPI, "from_env", classmethod(lambda cls: api))
+    monkeypatch.setitem(
+        sys.modules, "supabase", types.SimpleNamespace(create_client=lambda *a: db)
+    )
+    monkeypatch.setenv("SUPABASE_URL", "https://example.invalid")
+    monkeypatch.setenv("SUPABASE_KEY", "test")
+    out_file = tmp_path / "out.json"
+    assert (
+        sv.main(
+            [
+                "--reform-id",
+                "ga-hb12-2027",
+                "--year",
+                "2027",
+                "--write",
+                "--output",
+                str(out_file),
+            ]
+        )
+        == 0
+    )
+    owner = db.owners["ga-hb12-2027"]
+    assert ("saved", 601, owner) in api.calls
+    # Stored before any compute.
+    first_owner_call = next(
+        i for i, entry in enumerate(db.log) if entry[0] == "app_report_owners"
+    )
+    assert first_owner_call < next(
+        i
+        for i, entry in enumerate(db.log)
+        if entry[0] == "reform_impacts" and entry[1] != "select"
+    )
+    printed = capsys.readouterr()
+    assert owner not in printed.out + printed.err
+    assert owner not in out_file.read_text()
+    # Only the private table holds it.
+    for table, op, args, _ in db.log:
+        if table != "app_report_owners":
+            assert owner not in json.dumps(args, default=str)
+
+
+def test_a_run_without_write_keeps_no_owner(monkeypatch, capsys, tmp_path):
+    api = FakeAPI()
+    monkeypatch.setattr(sv.PublicAPI, "from_env", classmethod(lambda cls: api))
+    reform_file = tmp_path / "reform.json"
+    reform_file.write_text(
+        json.dumps(
+            {
+                **REFORM,
+                "_stored_baseline_params": {
+                    "gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0499}
+                },
+            }
+        )
+    )
+    assert (
+        sv.main(
+            [
+                "--reform-json",
+                str(reform_file),
+                "--year",
+                "2027",
+                "--output",
+                str(tmp_path / "out.json"),
+            ]
+        )
+        == 0
+    )
+    assert ("saved", 601, None) in api.calls
+    assert "random owner that isn't kept" in capsys.readouterr().out
 
 
 # ============== comparisons ==============
@@ -835,7 +1060,6 @@ def test_calibration_check_runs_the_readiness_lookup_offline():
     assert rows and all(r["kind"] == "scorecard" for r in rows)
 
 
-
 @pytest.mark.parametrize("reform", [{}, {"_skip_params": []}, None])
 def test_calibration_check_skips_a_reform_with_no_paths(reform, capsys, monkeypatch):
     import readiness_lookup as rl
@@ -848,6 +1072,7 @@ def test_calibration_check_skips_a_reform_with_no_paths(reform, capsys, monkeypa
     assert "no parameter paths" in capsys.readouterr().err
     assert ce.calibration_note(None) == ""
 
+
 def test_write_falls_back_before_migration_010(capsys):
     db = DB(missing={"validation_metadata": {"comparisons"}})
     assert ce.write(db, "ga-hb12-2027", [{"source": "x"}], {"state": "GA"}) is False
@@ -859,11 +1084,17 @@ def test_write_falls_back_before_migration_010(capsys):
 
 def test_calibration_note_flags_paths_the_trace_does_not_record():
     unrecorded = [{"path": "gov.contrib.states.ct.refundable_ctc.in_effect"}]
-    note = ce.calibration_note({"resolved": {"status": "not resolved", "unrecorded": unrecorded}})
+    note = ce.calibration_note(
+        {"resolved": {"status": "not resolved", "unrecorded": unrecorded}}
+    )
     assert note.startswith("Calibration check: not resolved.")
     assert "`gov.contrib.states.ct.refundable_ctc.in_effect`" in note
     assert "not a finding of no gaps" in note
-    partly = ce.calibration_note({"resolved": {"status": "partly traced", "unrecorded": unrecorded}})
+    partly = ce.calibration_note(
+        {"resolved": {"status": "partly traced", "unrecorded": unrecorded}}
+    )
     assert partly.startswith("Calibration check: partly traced.")
-    assert ce.calibration_note({"resolved": {"status": "traced", "unrecorded": []}}) == ""
+    assert (
+        ce.calibration_note({"resolved": {"status": "traced", "unrecorded": []}}) == ""
+    )
     assert ce.calibration_note(None) == ""

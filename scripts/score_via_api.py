@@ -23,7 +23,9 @@ Usage:
     python scripts/score_via_api.py --reform-id ok-sb2156 --year 2026 --multi-year --through 2028 --write
 
 Needs PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (scripts/public_api.py);
---reform-id and --write also need SUPABASE_URL and SUPABASE_KEY. A reform
+--reform-id and --write also need SUPABASE_URL and SUPABASE_KEY, and --write
+needs migration 014 (the private table that holds each bill's saved-report
+owner; see report_owner). A reform
 that names a built-in policyengine-us reform (_use_reform) has no Public API
 form and is refused: score it with compute_impacts.py.
 """
@@ -35,14 +37,18 @@ import json
 import os
 import re
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from public_api import PublicAPI, owner_for  # noqa: E402
+from public_api import PublicAPI  # noqa: E402
 
 COUNTRY = "us"
+# Each bill's saved-report owner: private, closed to the app's anon role.
+OWNERS_TABLE = "app_report_owners"
+OWNERS_MIGRATION = "scripts/sql/014_add_app_report_owners.sql"
 # Which Congress's districts a dataset assigns households to, for the map.
 DISTRICT_CONGRESS = {"microcosm-us-2024-local": 119, "policyengine-us-data": 119}
 INTRA_LABELS = {
@@ -245,11 +251,14 @@ def map_result(result: dict, state: str) -> dict:
 # ============== Scoring ==============
 
 
-def score(api, reform: dict, years: list[int], *, log=print) -> dict:
+def score(
+    api, reform: dict, years: list[int], *, owner: str | None = None, log=print
+) -> dict:
     """Run the reform for each year; save the App v3 report for the first.
 
     reform: {"id", "state", "label", "reform", "baseline"?} (publish-reform's
-    config shape)."""
+    config shape). owner: the bill's private saved-report owner
+    (report_owner); None saves the report under a random owner nobody keeps."""
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
@@ -283,7 +292,7 @@ def score(api, reform: dict, years: list[int], *, log=print) -> dict:
         report_id,
         name=label,
         source_note="Scored by the state legislative tracker through the Public API",
-        owner=owner_for(reform["id"]),
+        owner=owner,
     )
     return {
         "policy_id": policy_id,
@@ -406,6 +415,59 @@ def _missing_column(err) -> bool:
     return "PGRST204" in str(err) or "column" in str(err)
 
 
+def _missing_table(err) -> bool:
+    return any(code in str(err) for code in ("PGRST205", "42P01"))
+
+
+def _owner_rows(supabase, reform_id: str) -> list:
+    return (
+        supabase.table(OWNERS_TABLE)
+        .select("owner_uuid")
+        .eq("reform_id", reform_id)
+        .execute()
+        .data
+    )
+
+
+def report_owner(supabase, reform_id: str) -> str:
+    """The owner of the bill's saved App v3 report: a random UUID, made on
+    the bill's first --write run and reused after, so its saved reports stay
+    together and can be deleted when ownerless saved reports arrive.
+
+    API v1 takes the PolicyEngine-Unauthenticated-User UUID as a signed-out
+    owner's only credential: anyone who has it can rename, repoint or delete
+    the bill's saved report, or sign in and keep it. So it is never derived
+    from the reform ID or anything else public, and it lives only in
+    app_report_owners (014), which the app's anon key can't read. Never print
+    it, or write it to a public table, a file, a PR or a log."""
+    candidate = str(uuid.uuid4())
+    try:
+        rows = _owner_rows(supabase, reform_id)
+        if not rows:
+            # Two runs for one bill at once: the first insert wins and both
+            # read it back.
+            supabase.table(OWNERS_TABLE).upsert(
+                {"reform_id": reform_id, "owner_uuid": candidate},
+                on_conflict="reform_id",
+                ignore_duplicates=True,
+            ).execute()
+            rows = _owner_rows(supabase, reform_id)
+    except Exception as e:
+        if _missing_table(e):
+            raise SystemExit(
+                f"{OWNERS_TABLE} doesn't exist yet: apply {OWNERS_MIGRATION} before "
+                "saving a report with --write (or score without --write)"
+            ) from None
+        # A database error can echo the row it refused; keep the owner out.
+        raise RuntimeError(
+            f"couldn't read or store the report owner: "
+            f"{str(e).replace(candidate, '<owner>')}"
+        ) from None
+    if not rows:
+        raise SystemExit(f"{reform_id}: no report owner stored in {OWNERS_TABLE}")
+    return str(uuid.UUID(str(rows[0]["owner_uuid"])))
+
+
 def load_reform(supabase, reform_id: str) -> dict:
     research = (
         supabase.table("research")
@@ -511,10 +573,15 @@ def main(argv=None) -> int:
     year = args.year or effective_year(reform["reform"])
     years = list(range(year, (args.through or year) + 1)) if args.multi_year else [year]
 
+    # Before any compute, so a missing 014 stops the run early. The owner is
+    # never printed.
+    owner = report_owner(supabase, reform["id"]) if args.write else None
     print(
         f"Scoring {reform['id']} ({reform['state'].upper()}) through the Public API, {years[0]}-{years[-1]}"
     )
-    scored = score(api, reform, years)
+    if owner is None:
+        print("  without --write, the saved report gets a random owner that isn't kept")
+    scored = score(api, reform, years, owner=owner)
     baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
     record = record_for(
         reform, scored, baseline_params, args.multi_year, reform.get("_stored_notes")

@@ -366,6 +366,7 @@ Then, per `docs/APP_V3_BILL_CONTRACT.md`:
 - **Copy the intake fields onto research.** Take `sponsors`, `introduced_date` and `bill_text_url` from the bill's `processed_bills` row, and set `session_name` and `session_year` (the session's first year). Before migration 010, skip the fields research doesn't have yet.
 - **Put the comparison table in the PR body.** It goes under "Validation", from `/tmp/{research-id}-comparisons.md`. Each row has its tier (official, think tank, approximation) and gap band (under 10%, 10–25%, 25–50%, over 50%). Scorecard rows are our nearest scored bills, not this bill: say so.
 - **Link the App v3 report** (`app_report_url`) at the top of the PR body. Reviewers check the same numbers readers will see.
+- **Never print or paste the report owner.** `--write` keeps each bill's saved-report owner in the private `app_report_owners` table (migration 014), and whoever has it controls the saved report. The script never prints it; don't query it into the session, a log or the PR.
 - **The household chart (Phase 5b)** still runs locally; it is optional when policyengine-us isn't installed.
 
 ## Household examples (Public API)

@@ -38,7 +38,9 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   -> result.item.id, a UUID anyone can open at /{country}/report/{uuid}
   (/v2/shared-reports). A server names the owner with the
   PolicyEngine-Unauthenticated-User header, a canonical UUID
-  (fastapi_routes/v2/user_auth_support.py).
+  (fastapi_routes/v2/user_auth_support.py). That UUID is the owner's only
+  credential, so the tracker keeps each bill's owner secret (see
+  save_user_report).
 
 Environment: PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (required),
 PUBLIC_API_URL, PUBLIC_API_AUTH0_DOMAIN and PUBLIC_API_AUDIENCE (production
@@ -366,8 +368,12 @@ class PublicAPI:
     ) -> str:
         """Save the report for an unauthenticated owner; returns its UUID.
 
-        owner is the canonical UUID sent as PolicyEngine-Unauthenticated-User:
-        one per bill keeps a bill's saved reports together."""
+        owner is the canonical UUID sent as PolicyEngine-Unauthenticated-User.
+        It is the only credential a signed-out owner has: API v1 accepts any
+        well-formed UUID there, so whoever sends it can rename, repoint or
+        delete the saved report, or sign in and keep it. Pass the bill's
+        private owner (score_via_api.report_owner), never one derived from
+        anything public; with none, a random owner is used and not kept."""
         owner = str(uuid.UUID(owner)) if owner else str(uuid.uuid4())
         body = {
             "country_id": country,
@@ -392,8 +398,3 @@ class PublicAPI:
     @staticmethod
     def report_url(country: str, report_uuid: str) -> str:
         return f"{APP_URL}/{_country(country)}/report/{uuid.UUID(report_uuid)}"
-
-
-def owner_for(reform_id: str) -> str:
-    """A stable owner UUID for one bill's saved reports."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"policyengine-tracker:{reform_id}"))
