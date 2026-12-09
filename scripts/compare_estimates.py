@@ -4,7 +4,8 @@
 Builds validation_metadata.comparisons, one row per estimate, in the format
 docs/APP_V3_BILL_CONTRACT.md (section 3) sets out:
 
-    {source, tier, kind, estimate, unit, window, pe_estimate, ratio, band, url, note}
+    {source, tier, kind, estimate, unit, window, multi_year, pe_estimate, ratio,
+     band, url, note}
 
 from three sources:
 - the fiscal note stored in validation_metadata (official, fiscal_note);
@@ -38,6 +39,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from public_api import load_env  # noqa: E402
+
 OFFICIAL = re.compile(
     r"fiscal note|fiscal (?:office|division|bureau|services|research|analysis)|legislative (?:fiscal|budget|services|council|research|analyst|reference)"
     r"|revenue estimat|consensus revenue|state budget|governor's budget"
@@ -55,13 +58,27 @@ APPROXIMATION = re.compile(
     r"approximat|back.of.(?:the.)?envelope|our (?:own )?(?:estimate|derivation)|derived",
     re.I,
 )
-NEGATIVE = re.compile(
-    r"(?:^|\s)[-−]\s*\$?|\((?:\$|\d)|\b(?:loss|lose|decrease|reduc|cost|cut|lower|less revenue)",
+# Words that give an amount's sign. "capital gains" names a tax base, not a
+# gain in revenue.
+SIGN_WORDS = re.compile(
+    r"\b(?:(?P<neg>loss|los(?:e|es|ing)\b|decreas|reduc|cost|cut|lower|less revenue)"
+    r"|(?P<pos>increas|(?<!capital\s)gain|rais|more revenue))",
     re.I,
 )
-POSITIVE = re.compile(r"\b(?:increase|gain|raise|more revenue)", re.I)
-MONEY = re.compile(
-    r"(\$)?\s*([\d][\d,]*(?:\.\d+)?)\s*(k|thousand|m|mn|mil|million|b|bn|billion)?\b",
+SCALE_WORDS = r"thousand|million|billion|mil|mn|bn|k|m|b"
+# A $ amount: "$5M", "-$83.6M", "$ 1.2 billion", or accounting-style "($5.0M)".
+DOLLAR = re.compile(
+    r"(?P<open>\(\s*)?(?P<minus>[-−])?\$\s?(?P<minus2>[-−])?"
+    r"(?P<num>\d[\d,]*(?:\.\d+)?)(?:\s*(?P<scale>" + SCALE_WORDS + r")\b)?"
+    r"(?P<close>\s*\))?",
+    re.I,
+)
+# With no $ amount: a number and a spelled-out scale next to "dollars" or
+# "USD" ("300 thousand dollars"). A number with only a scale word ("1.2
+# million filers") is a count, not money.
+WORDS_AMOUNT = re.compile(
+    r"(?P<usd>\bUSD\s?)?(?P<minus>[-−])?\b(?P<num>\d[\d,]*(?:\.\d+)?)\s*"
+    r"(?P<scale>thousand|million|billion)\b(?P<dollars>\s+(?:dollars|USD)\b)?",
     re.I,
 )
 SCALE = {
@@ -75,6 +92,33 @@ SCALE = {
     "bn": 1e9,
     "billion": 1e9,
 }
+# An estimate for more than one year, which a one-year PolicyEngine number
+# can't be banded against.
+NUMBER_WORDS = {
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+_YEARS_N = r"(?P<n>\d{1,2}|" + "|".join(NUMBER_WORDS) + r")"
+YEAR_RANGE = re.compile(
+    r"\b(?P<fy>FY\s?)?(?P<a>(?:19|20)\d{2})\s*(?:[-–—]|to|through|thru)\s*"
+    r"(?:FY\s?)?(?P<b>(?:19|20)\d{2}|\d{2})\b",
+    re.I,
+)
+N_YEAR = re.compile(r"\b" + _YEARS_N + r"-(?:fiscal-)?(?:year|yr)\b", re.I)
+OVER_N_YEARS = re.compile(
+    r"\b(?:over|across|during|for|within|in)\s+(?:the\s+)?(?:next\s+|first\s+)?"
+    + _YEARS_N
+    + r"\s+(?:fiscal\s+)?years\b",
+    re.I,
+)
+MULTI_YEAR_WORDS = re.compile(r"\b(?:biennium|biennial|cumulative|multi-?year)\b", re.I)
 FINDING = re.compile(
     r"^\s*(?P<source>[^:]{2,120}):\s*(?P<estimate>.+?)\s*(?:—|--|–)\s*(?P<url>https?://\S+)\s*$"
 )
@@ -107,30 +151,92 @@ def band_of(ratio: float | None) -> str | None:
     return "over_50"
 
 
+def _amount_match(text: str):
+    """The amount to read: the first $ amount, or with none, a number and a
+    scale next to "dollars" or "USD". A bare number, such as a year
+    ("FY2028") or a bill number, is never money."""
+    match = DOLLAR.search(text)
+    if match:
+        return match
+    return next(
+        (m for m in WORDS_AMOUNT.finditer(text) if m["usd"] or m["dollars"]), None
+    )
+
+
+def _sign(text: str, match) -> int | None:
+    """-1 or 1 when the text gives the amount's sign, else None. In order: a
+    minus on the amount itself ("-$5M", "$-5M"); the sign word nearest the
+    amount ("revenue loss", "increase"); accounting-style parentheses around
+    a $ amount ("($5.0M)"). A hyphen anywhere else, such as in a year range
+    ("FY2027 - 2028"), and parentheses around anything else ("(2027)") say
+    nothing about the sign."""
+    groups = match.groupdict()
+    if groups.get("minus") or groups.get("minus2"):
+        return -1
+    nearest = None
+    for word in SIGN_WORDS.finditer(text):
+        if word.end() <= match.start():
+            gap = match.start() - word.end()
+        elif word.start() >= match.end():
+            gap = word.start() - match.end()
+        else:
+            gap = 0
+        key = (gap, 0 if word["neg"] else 1)  # a tie goes to the negative word
+        if nearest is None or key < nearest[0]:
+            nearest = (key, -1 if word["neg"] else 1)
+    if nearest:
+        return nearest[1]
+    if groups.get("open") and groups.get("close"):
+        return -1
+    return None
+
+
 def parse_amount(text: str, pe_estimate: float | None) -> tuple[float | None, str]:
     """A dollar amount from text such as "-$83.6M (annual)" or "$1.2 billion
     revenue loss". Returns (value, note): the sign comes from the text when
-    it says, otherwise from PolicyEngine's estimate, which the note records."""
-    # A number counts as money only with a $ or a scale word, so a year
-    # ("FY2028") or a bill number is never read as the amount.
-    match = next(
-        (m for m in MONEY.finditer(text or "") if m.group(1) or m.group(3)), None
-    )
+    it says (_sign), otherwise from PolicyEngine's estimate, which the note
+    records. The first $ amount is read; a number counts as money without a
+    $ only next to "dollars" or "USD", so neither a year nor a count of
+    filers is read as the amount."""
+    text = text or ""
+    match = _amount_match(text)
     if not match:
         return None, "no amount found"
-    value = float(match.group(2).replace(",", "")) * SCALE.get(
-        (match.group(3) or "").lower(), 1
+    value = float(match["num"].replace(",", "")) * SCALE.get(
+        (match["scale"] or "").lower(), 1
     )
-    if NEGATIVE.search(text):
-        return -value, ""
-    if POSITIVE.search(text):
-        return value, ""
+    sign = _sign(text, match)
+    if sign is not None:
+        return sign * value, ""
     if pe_estimate is not None and pe_estimate < 0:
         return -value, "sign taken from PolicyEngine's estimate"
     return (
         value,
         "sign taken from PolicyEngine's estimate" if pe_estimate is not None else "",
     )
+
+
+def multi_year_window(text: str | None) -> str | None:
+    """The window an estimate covers when the text says it spans more than
+    one year ("over 10 years", "five-year", "FY2027-2031", "2027–2031
+    total", "biennium", "cumulative"), else None. A range of two adjacent
+    years ("FY2027-28", "FY2027 - 2028") is one fiscal year. A text that
+    names both a multi-year window and an annual figure is treated as
+    multi-year, so it is never banded against the wrong number."""
+    text = text or ""
+    for m in YEAR_RANGE.finditer(text):
+        start, end = int(m["a"]), m["b"]
+        end = int(end) if len(end) == 4 else start // 100 * 100 + int(end)
+        if 2 <= end - start <= 20:
+            return f"{'FY' if m['fy'] else ''}{start}-{end}"
+    for pattern in (N_YEAR, OVER_N_YEARS):
+        for m in pattern.finditer(text):
+            n = m["n"].lower()
+            years = NUMBER_WORDS.get(n) or int(n)
+            if years >= 2:
+                return f"{years} years"
+    m = MULTI_YEAR_WORDS.search(text)
+    return m.group(0).lower() if m else None
 
 
 def _row(
@@ -142,10 +248,17 @@ def _row(
     *,
     url=None,
     window=None,
+    multi_year=False,
     note="",
     unit="usd",
 ):
-    ratio = (pe_estimate / estimate) if estimate and pe_estimate is not None else None
+    """One contract row. A multi-year estimate gets no ratio or band: the
+    PolicyEngine estimate is for one year."""
+    ratio = (
+        (pe_estimate / estimate)
+        if estimate and pe_estimate is not None and not multi_year
+        else None
+    )
     return {
         "source": source,
         "tier": tier,
@@ -153,6 +266,7 @@ def _row(
         "estimate": estimate,
         "unit": unit,
         "window": window,
+        "multi_year": bool(multi_year),
         "pe_estimate": pe_estimate,
         "ratio": round(ratio, 4) if ratio is not None else None,
         "band": band_of(ratio),
@@ -175,6 +289,7 @@ def comparisons(bill: dict, scorecard_claims: list[dict] | None = None) -> list[
 
     note = bill.get("fiscal_note") or {}
     if note.get("estimate") is not None:
+        window = note.get("window")
         add(
             _row(
                 note.get("source") or "Fiscal note",
@@ -183,7 +298,8 @@ def comparisons(bill: dict, scorecard_claims: list[dict] | None = None) -> list[
                 float(note["estimate"]),
                 pe,
                 url=note.get("url"),
-                window=note.get("window"),
+                window=window,
+                multi_year=bool(multi_year_window(str(window or ""))),
             )
         )
     for finding in bill.get("key_findings") or []:
@@ -192,6 +308,14 @@ def comparisons(bill: dict, scorecard_claims: list[dict] | None = None) -> list[
             continue
         estimate, parse_note = parse_amount(m["estimate"], pe)
         source = m["source"].strip()
+        if estimate is None:
+            print(
+                f"  {source}: no dollar amount read from {m['estimate']!r}; "
+                "left out of the comparisons",
+                file=sys.stderr,
+            )
+            continue
+        window = multi_year_window(m["estimate"])
         tier = tier_of(source)
         kind = (
             "fiscal_note"
@@ -199,7 +323,19 @@ def comparisons(bill: dict, scorecard_claims: list[dict] | None = None) -> list[
             and re.search(r"fiscal note", source + m["estimate"], re.I)
             else ("revenue_estimate" if tier == "official" else "third_party")
         )
-        add(_row(source, tier, kind, estimate, pe, url=m["url"], note=parse_note))
+        add(
+            _row(
+                source,
+                tier,
+                kind,
+                estimate,
+                pe,
+                url=m["url"],
+                window=window,
+                multi_year=bool(window),
+                note=parse_note,
+            )
+        )
     for analysis in bill.get("external_analyses") or []:
         raw = analysis.get("estimate")
         if isinstance(raw, (int, float)):
@@ -207,6 +343,10 @@ def comparisons(bill: dict, scorecard_claims: list[dict] | None = None) -> list[
         else:
             estimate, parse_note = parse_amount(str(raw or ""), pe)
         source = analysis.get("source") or "External analysis"
+        window = multi_year_window(
+            f"{'' if isinstance(raw, (int, float)) else raw or ''} "
+            f"{analysis.get('window') or ''}"
+        )
         add(
             _row(
                 source,
@@ -215,6 +355,8 @@ def comparisons(bill: dict, scorecard_claims: list[dict] | None = None) -> list[
                 estimate,
                 pe,
                 url=analysis.get("url"),
+                window=window or analysis.get("window"),
+                multi_year=bool(window),
                 note=parse_note,
             )
         )
@@ -328,8 +470,13 @@ def markdown(rows: list[dict], pe_estimate: float | None) -> str:
             if r["unit"] == "usd"
             else (lambda v: "—" if v is None else f"{v:,.3g}")
         )
+        gap = (
+            f"multi-year window ({r['window']}), not compared"
+            if r.get("multi_year")
+            else BAND_LABEL[r["band"]]
+        )
         lines.append(
-            f"| {source} | {r['tier']} | {r['kind']} | {unit_value(r['estimate'])} | {unit_value(r['pe_estimate'])} | {ratio} | {BAND_LABEL[r['band']]} |"
+            f"| {source} | {r['tier']} | {r['kind']} | {unit_value(r['estimate'])} | {unit_value(r['pe_estimate'])} | {ratio} | {gap} |"
         )
     if not rows:
         lines.append("| No outside estimate found | | | | | | |")
@@ -386,6 +533,15 @@ def load_bill(supabase, reform_id: str) -> dict:
     }
 
 
+def _missing_column(err, columns=("comparisons", "calibration_check")) -> bool:
+    """A missing-column error (PGRST204, 42703) that names one of columns;
+    any other error is raised, not read as a missing migration."""
+    text = str(err)
+    return any(code in text for code in ("PGRST204", "42703")) and any(
+        column in text for column in columns
+    )
+
+
 def write(supabase, reform_id: str, rows: list[dict], check: dict | None) -> bool:
     """Upsert comparisons and calibration_check; False (with a warning)
     before migration 010 adds the columns."""
@@ -396,7 +552,7 @@ def write(supabase, reform_id: str, rows: list[dict], check: dict | None) -> boo
         supabase.table("validation_metadata").upsert(data).execute()
         return True
     except Exception as e:
-        if "PGRST204" not in str(e) and "column" not in str(e):
+        if not _missing_column(e):
             raise
         print(
             "  Warning: validation_metadata has no comparisons/calibration_check yet "
@@ -406,6 +562,7 @@ def write(supabase, reform_id: str, rows: list[dict], check: dict | None) -> boo
 
 
 def main(argv=None) -> int:
+    load_env()
     parser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--reform-id")

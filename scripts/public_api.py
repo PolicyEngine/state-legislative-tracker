@@ -41,11 +41,16 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   (fastapi_routes/v2/user_auth_support.py). That UUID is the owner's only
   credential, so the tracker keeps each bill's owner secret (see
   save_user_report).
+- PATCH /v2/user-reports/{uuid}?country_id= {"legacy_report_id", ...}, as
+  the same owner, points the saved report at another v1 report and keeps its
+  UUID; 404 when the saved report is gone or has another owner, 409 when it
+  is published (fastapi_routes/v2/user_reports/routes.py).
 
 Environment: PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (required),
 PUBLIC_API_URL, PUBLIC_API_AUTH0_DOMAIN and PUBLIC_API_AUDIENCE (production
 by default; staging is staging-api.policyengine.org with
-policyengine-api-staging.uk.auth0.com).
+policyengine-api-staging.uk.auth0.com). The scripts read .env.local and .env
+too (load_env).
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ import os
 import re
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import quote
 
 DEFAULT_API_URL = "https://api.policyengine.org"
@@ -69,6 +75,12 @@ TOKEN_MARGIN_SECONDS = 60
 # A household calculation or the metadata on a cold API worker can take
 # minutes; App v3 waits 4 for a household.
 HOUSEHOLD_TIMEOUT_SECONDS = 300
+# An economy poll that gets no usable answer is retried after 15s, 30s,
+# 60s, ... (at most 240s each), within the run's deadline.
+RETRY_WAIT_SECONDS = 15
+RETRY_MAX_WAIT_SECONDS = 240
+# Gateway answers that say nothing about the run itself.
+RETRY_STATUSES = (502, 503, 504)
 
 
 class PublicAPIError(RuntimeError):
@@ -88,6 +100,36 @@ def _int_id(value, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a non-negative integer, not {value!r}")
     return value
+
+
+def _owner(owner) -> str:
+    """A saved report's owner as a canonical UUID. The error never repeats
+    the value: it is the owner's only credential."""
+    try:
+        return str(uuid.UUID(str(owner)))
+    except ValueError:
+        raise ValueError("the saved report's owner must be a UUID") from None
+
+
+def _seconds(value) -> float | None:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def load_env() -> None:
+    """Read .env.local, then .env, from the repository root, as
+    compute_impacts.py reads .env.local. Variables already set win. Skipped
+    when python-dotenv isn't installed."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    root = Path(__file__).resolve().parent.parent
+    for name in (".env.local", ".env"):
+        if (root / name).exists():
+            load_dotenv(root / name)
 
 
 class PublicAPI:
@@ -225,13 +267,25 @@ class PublicAPI:
         timeout_seconds: float = 3600,
         max_failure_wait: float = 180,
         max_failure_retries: int = 2,
+        max_retries: int = 5,
     ) -> dict:
         """The economy result, polling while it computes.
 
         A failed run answers 502 with retry_after_seconds, how long the API
         keeps returning that failure before a request starts a new run. A
         wait no longer than max_failure_wait is waited out and retried, up to
-        max_failure_retries times; anything else raises."""
+        max_failure_retries times; a longer one raises.
+
+        A poll that gets no usable answer is retried with backoff
+        (RETRY_WAIT_SECONDS, doubling), up to max_retries times in a row: no
+        response (a connection error or a timeout), a 502 with a null
+        retry_after_seconds (the API got no answer from the simulation
+        service and stored nothing, so the next request tries again), a 503
+        or 504, or a body that isn't a JSON object. No wait runs past the
+        deadline, timeout_seconds from the first poll; a poll that still has
+        no result there raises."""
+        import requests
+
         if not REGION.match(region):
             raise ValueError(
                 f"region {region!r} is not a US national, state or district region"
@@ -241,45 +295,86 @@ class PublicAPI:
             f"/over/{_int_id(baseline_policy_id, 'baseline_policy_id')}"
         )
         params = {"region": region, "time_period": str(int(year))}
+        no_response = (
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+            requests.exceptions.ChunkedEncodingError,
+        )
         deadline = self.clock() + timeout_seconds
-        failures = 0
+        failures = retries = 0
         while True:
-            status, payload = self._request("GET", path, params=params)
-            if status == 200 and payload.get("status") == "ok":
-                return payload["result"]
-            if status == 200 and payload.get("status") == "computing":
-                pass
-            elif status == 502:
-                wait = payload.get("retry_after_seconds")
-                if (
-                    wait is None
-                    or wait > max_failure_wait
-                    or failures >= max_failure_retries
-                ):
-                    raise PublicAPIError(
-                        f"the economy run failed: {payload.get('message')}"
-                        + (
-                            f" (a new run can start in {wait:.0f}s)"
-                            if wait is not None
-                            else ""
-                        ),
+            status = payload = problem = None
+            try:
+                status, payload = self._request("GET", path, params=params)
+            except no_response as error:
+                problem = f"no response ({type(error).__name__})"
+            if problem is None and not isinstance(payload, dict):
+                problem = f"a {status} answer that isn't a JSON object"
+                payload = None
+            if problem is None:
+                message = payload.get("message")
+                if status == 200 and payload.get("status") == "ok":
+                    return payload["result"]
+                if status == 200 and payload.get("status") == "computing":
+                    retries = 0
+                    self._wait(
+                        deadline,
+                        poll_seconds,
+                        "the economy run was still computing after "
+                        f"{timeout_seconds:.0f}s",
+                    )
+                    continue
+                wait = _seconds(payload.get("retry_after_seconds"))
+                if status == 502 and wait is not None:
+                    if wait > max_failure_wait or failures >= max_failure_retries:
+                        raise PublicAPIError(
+                            f"the economy run failed: {message}"
+                            f" (a new run can start in {wait:.0f}s)",
+                            status,
+                            payload,
+                        )
+                    failures += 1
+                    self._wait(
+                        deadline,
+                        max(1.0, wait),
+                        "the economy run failed and the deadline "
+                        f"({timeout_seconds:.0f}s) came before a new run could "
+                        f"start: {message}",
                         status,
                         payload,
                     )
-                failures += 1
-                self.sleep(max(1.0, float(wait)))
-                continue
-            else:
+                    continue
+                if status not in RETRY_STATUSES:
+                    raise PublicAPIError(
+                        f"GET {path} gave {status}: {message}", status, payload
+                    )
+                problem = f"{status}: {message}"
+            retries += 1
+            if retries > max_retries:
                 raise PublicAPIError(
-                    f"GET {path} gave {status}: {payload.get('message')}",
+                    f"the economy poll got no usable answer {retries} times in a row; "
+                    f"the last was {problem}",
                     status,
                     payload,
                 )
-            if self.clock() >= deadline:
-                raise PublicAPIError(
-                    f"the economy run was still computing after {timeout_seconds:.0f}s"
-                )
-            self.sleep(poll_seconds)
+            self._wait(
+                deadline,
+                min(RETRY_MAX_WAIT_SECONDS, RETRY_WAIT_SECONDS * 2 ** (retries - 1)),
+                f"gave up on the economy run after {timeout_seconds:.0f}s; "
+                f"the last poll got {problem}",
+                status,
+                payload,
+            )
+
+    def _wait(
+        self, deadline: float, seconds: float, message: str, status=None, body=None
+    ):
+        """Sleep before the next poll, never past the deadline; at the
+        deadline, raise with message."""
+        remaining = deadline - self.clock()
+        if remaining <= 0:
+            raise PublicAPIError(message, status, body)
+        self.sleep(min(seconds, remaining))
 
     def create_simulation(self, country: str, region: str, policy_id: int) -> int:
         payload = self._ok(
@@ -356,15 +451,44 @@ class PublicAPI:
 
     # ---------- v2 ----------
 
+    def _as_owner(self, owner, method: str, path: str, *, params, body) -> dict:
+        """A request made as a saved report's owner. The owner never reaches
+        an error: it is scrubbed from the message, and the body is dropped."""
+        owner = _owner(owner)
+        try:
+            return self._ok(
+                method,
+                path,
+                params=params,
+                body=body,
+                headers={UNAUTHENTICATED_USER_HEADER: owner},
+            )
+        except PublicAPIError as error:
+            raise PublicAPIError(
+                str(error).replace(owner, "<owner>"), error.status
+            ) from None
+
+    @staticmethod
+    def _presentation(name, description, source_note) -> dict:
+        return {
+            key: value
+            for key, value in (
+                ("name", name),
+                ("description", description),
+                ("source_note", source_note),
+            )
+            if value
+        }
+
     def save_user_report(
         self,
         country: str,
         legacy_report_id: int,
         *,
+        owner: str,
         name: str | None = None,
         description: str | None = None,
         source_note: str | None = None,
-        owner: str | None = None,
     ) -> str:
         """Save the report for an unauthenticated owner; returns its UUID.
 
@@ -373,25 +497,50 @@ class PublicAPI:
         well-formed UUID there, so whoever sends it can rename, repoint or
         delete the saved report, or sign in and keep it. Pass the bill's
         private owner (score_via_api.report_owner), never one derived from
-        anything public; with none, a random owner is used and not kept."""
-        owner = str(uuid.UUID(owner)) if owner else str(uuid.uuid4())
+        anything public. There is no default: a saved report whose owner
+        isn't kept could never be changed or deleted."""
+        country_id = _country(country)
         body = {
-            "country_id": country,
+            "country_id": country_id,
             "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
+            **self._presentation(name, description, source_note),
         }
-        for key, value in (
-            ("name", name),
-            ("description", description),
-            ("source_note", source_note),
-        ):
-            if value:
-                body[key] = value
-        payload = self._ok(
+        payload = self._as_owner(
+            owner,
             "POST",
             "/v2/user-reports",
-            params={"country_id": country},
+            params={"country_id": country_id},
             body=body,
-            headers={UNAUTHENTICATED_USER_HEADER: owner},
+        )
+        return str(uuid.UUID(payload["result"]["item"]["id"]))
+
+    def repoint_user_report(
+        self,
+        country: str,
+        report_uuid: str,
+        legacy_report_id: int,
+        *,
+        owner: str,
+        name: str | None = None,
+        description: str | None = None,
+        source_note: str | None = None,
+    ) -> str:
+        """Point a saved report at another v1 report, keeping its UUID and so
+        its link; returns the UUID. Only its owner can: a saved report that
+        is gone or has another owner answers 404, and a published one 409
+        (PublicAPIError.status)."""
+        country_id = _country(country)
+        report_uuid = str(uuid.UUID(str(report_uuid)))
+        body = {
+            "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
+            **self._presentation(name, description, source_note),
+        }
+        payload = self._as_owner(
+            owner,
+            "PATCH",
+            f"/v2/user-reports/{report_uuid}",
+            params={"country_id": country_id},
+            body=body,
         )
         return str(uuid.UUID(payload["result"]["item"]["id"]))
 

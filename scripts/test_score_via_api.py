@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+import requests
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.modules.setdefault("supabase", types.SimpleNamespace(create_client=None))
@@ -22,6 +23,13 @@ import public_api as pa  # noqa: E402
 import score_via_api as sv  # noqa: E402
 
 READINESS = Path(__file__).parent / "test_data" / "readiness"
+
+
+@pytest.fixture(autouse=True)
+def no_env_files(monkeypatch):
+    """main() reads .env.local and .env; the tests use only what they set."""
+    monkeypatch.setattr(sv, "load_env", lambda: None)
+    monkeypatch.setattr(ce, "load_env", lambda: None)
 
 # A Georgia economy result in the shape the Public API returns: the API
 # repo's own US fixture (tests/fixtures/economy_results.py), with Georgia
@@ -153,7 +161,10 @@ class FakeSession:
         queue = self.answers.get((method, path)) or []
         if not queue:
             raise AssertionError(f"unexpected {method} {path}")
-        return queue.pop(0) if len(queue) > 1 else queue[0]
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, Exception):  # no response at all
+            raise answer
+        return answer
 
 
 class Clock:
@@ -301,21 +312,97 @@ def test_a_failed_run_waits_out_retry_after_once_then_succeeds():
     assert clock.slept == [30]
 
 
-@pytest.mark.parametrize("retry_after", [None, 900])
-def test_a_failed_run_with_no_or_a_long_wait_raises(retry_after):
+def test_a_failed_run_with_a_long_wait_raises():
     failed = Response(
         502,
         {
             "status": "error",
             "message": "worker crashed",
             "result": None,
-            "retry_after_seconds": retry_after,
+            "retry_after_seconds": 900,
         },
     )
     session = FakeSession({("GET", "/us/economy/1/over/0"): [failed]})
-    api, _ = api_with(session)
+    api, clock = api_with(session)
     with pytest.raises(pa.PublicAPIError, match="worker crashed"):
         api.economy("us", 1, 0, "state/ga", 2026)
+    assert clock.slept == []
+
+
+COMPUTING = Response(200, {"status": "computing", "result": None})
+OK = Response(200, {"status": "ok", "result": GA_RESULT})
+# The API got no answer from the simulation service and stored nothing.
+UNREACHABLE = Response(
+    502,
+    {
+        "status": "error",
+        "message": "Simulation service unreachable",
+        "result": None,
+        "retry_after_seconds": None,
+        "delete_after_seconds": None,
+    },
+)
+ECONOMY = ("GET", "/us/economy/1/over/0")
+
+
+def test_a_502_with_no_retry_after_is_retried():
+    api, clock = api_with(FakeSession({ECONOMY: [UNREACHABLE, OK]}))
+    assert api.economy("us", 1, 0, "state/ga", 2026) == GA_RESULT
+    assert clock.slept == [15]
+
+
+def test_polls_survive_dropped_connections_and_odd_answers():
+    session = FakeSession(
+        {
+            ECONOMY: [
+                COMPUTING,
+                requests.exceptions.ConnectionError("connection reset"),
+                requests.exceptions.ReadTimeout("read timed out"),
+                UNREACHABLE,
+                Response(200, ["not", "an", "object"]),
+                COMPUTING,  # a good poll resets the backoff
+                requests.exceptions.ConnectionError("reset again"),
+                OK,
+            ]
+        }
+    )
+    api, clock = api_with(session)
+    assert api.economy("us", 1, 0, "state/ga", 2026, poll_seconds=10) == GA_RESULT
+    assert clock.slept == [10, 15, 30, 60, 120, 10, 15]
+
+
+def test_polling_gives_up_after_repeated_failures():
+    session = FakeSession({ECONOMY: [requests.exceptions.ConnectionError("down")]})
+    api, clock = api_with(session)
+    with pytest.raises(
+        pa.PublicAPIError,
+        match=r"no usable answer 6 times in a row; the last was no response "
+        r"\(ConnectionError\)",
+    ):
+        api.economy("us", 1, 0, "state/ga", 2026)
+    assert clock.slept == [15, 30, 60, 120, 240]
+
+
+def test_polling_gives_up_at_the_deadline():
+    api, clock = api_with(FakeSession({ECONOMY: [UNREACHABLE]}))
+    with pytest.raises(
+        pa.PublicAPIError,
+        match="gave up on the economy run after 100s; the last poll got 502: "
+        "Simulation service unreachable",
+    ):
+        api.economy("us", 1, 0, "state/ga", 2026, timeout_seconds=100)
+    # The last wait is cut short at the deadline.
+    assert clock.slept == [15, 30, 55]
+
+
+def test_a_refused_request_is_not_retried():
+    session = FakeSession(
+        {ECONOMY: [Response(404, {"status": "error", "message": "Policy #1 not found."})]}
+    )
+    api, clock = api_with(session)
+    with pytest.raises(pa.PublicAPIError, match="gave 404: Policy #1 not found"):
+        api.economy("us", 1, 0, "state/ga", 2026)
+    assert clock.slept == []
 
 
 def test_a_run_still_computing_at_the_timeout_raises():
@@ -412,6 +499,94 @@ def test_report_record_and_saved_report():
         pa.PublicAPI.report_url("us", saved_id)
         == f"https://policyengine.org/us/report/{saved_id}"
     )
+
+
+def test_repoint_keeps_the_saved_report_and_sends_its_owner():
+    owner, saved_id = str(uuid.uuid4()), str(uuid.uuid4())
+    session = FakeSession(
+        {
+            ("PATCH", f"/v2/user-reports/{saved_id}"): [
+                Response(200, {"status": "ok", "result": {"item": {"id": saved_id}}})
+            ]
+        }
+    )
+    api, _ = api_with(session)
+    assert (
+        api.repoint_user_report(
+            "us", saved_id, 602, owner=owner, name="GA HB 12", source_note="note"
+        )
+        == saved_id
+    )
+    (call,) = session.calls
+    assert call["params"] == {"country_id": "us"}
+    assert call["json"] == {
+        "legacy_report_id": 602,
+        "name": "GA HB 12",
+        "source_note": "note",
+    }
+    assert call["headers"]["PolicyEngine-Unauthenticated-User"] == owner
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_a_refused_owner_request_never_repeats_the_owner(method):
+    owner, saved_id = str(uuid.uuid4()), str(uuid.uuid4())
+    path = "/v2/user-reports" if method == "POST" else f"/v2/user-reports/{saved_id}"
+    refused = Response(
+        404, {"status": "error", "message": f"no saved report for user {owner}"}
+    )
+    api, _ = api_with(FakeSession({(method, path): [refused]}))
+    with pytest.raises(pa.PublicAPIError) as err:
+        if method == "POST":
+            api.save_user_report("us", 601, owner=owner)
+        else:
+            api.repoint_user_report("us", saved_id, 601, owner=owner)
+    assert err.value.status == 404 and err.value.body is None
+    assert owner not in str(err.value) and "<owner>" in str(err.value)
+    assert err.value.__cause__ is None and err.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda api: api.save_user_report("us", 601, owner=None),
+        lambda api: api.save_user_report("us", 601, owner="not-a-uuid"),
+        lambda api: api.save_user_report("../uk", 601, owner=str(uuid.uuid4())),
+        lambda api: api.repoint_user_report("us", "x/../y", 601, owner=str(uuid.uuid4())),
+    ],
+)
+def test_saved_report_calls_need_an_owner_and_a_known_country(call):
+    session = FakeSession()
+    api, _ = api_with(session)
+    with pytest.raises(ValueError) as err:
+        call(api)
+    assert "not-a-uuid" not in str(err.value)
+    assert session.calls == []
+    with pytest.raises(TypeError):  # no random owner nobody keeps
+        api.save_user_report("us", 601)
+
+
+def test_load_env_reads_env_local_then_env(monkeypatch, tmp_path):
+    loaded = []
+    monkeypatch.setitem(
+        sys.modules,
+        "dotenv",
+        types.SimpleNamespace(load_dotenv=lambda p: loaded.append(Path(p).name)),
+    )
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / ".env.local").write_text("X=1\n")
+    (tmp_path / ".env").write_text("X=2\n")
+    monkeypatch.setattr(pa, "__file__", str(tmp_path / "scripts" / "public_api.py"))
+    pa.load_env()
+    assert loaded == [".env.local", ".env"]
+    (tmp_path / ".env.local").unlink()
+    loaded.clear()
+    pa.load_env()
+    assert loaded == [".env"]
+
+
+def test_load_env_is_skipped_without_python_dotenv(monkeypatch):
+    monkeypatch.setitem(sys.modules, "dotenv", None)  # the import fails
+    pa.load_env()
 
 
 # ============== mapping ==============
@@ -519,10 +694,21 @@ def test_an_at_large_district_00_is_district_1():
     assert set(sv.district_impacts(result, "ak")) == {"AK-1"}
 
 
+SAVED_UUID = "0b8f4e1a-2c3d-4e5f-8a9b-1c2d3e4f5a6b"
+EXISTING_UUID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+OTHER_RELEASE = (
+    "hf://policyengine/populace-us/releases/microcosm-us-2024-local/"
+    "populace-us-2024-buildp-acs-local-1a2b3c4-20261201T000000Z/x.h5@feedbeef"
+)
+
+
 class FakeAPI:
-    def __init__(self):
+    def __init__(self, repoint_error=None, bundles=None, no_revenue=False):
         self.calls = []
         self.next_policy = iter([98765, 98766])
+        self.repoint_error = repoint_error
+        self.bundles = bundles or {}
+        self.no_revenue = no_revenue
 
     def create_policy(self, country, data, label):
         self.calls.append(("policy", label))
@@ -532,6 +718,13 @@ class FakeAPI:
         self.calls.append(("economy", policy_id, baseline_id, region, year))
         result = copy.deepcopy(GA_RESULT)
         result["budget"]["state_tax_revenue_impact"] -= (year - 2027) * 10_000_000
+        if self.no_revenue:
+            result["budget"]["state_tax_revenue_impact"] = None
+        if year in self.bundles:
+            result["policyengine_bundle"] = {
+                **result["policyengine_bundle"],
+                **self.bundles[year],
+            }
         return result
 
     def create_simulation(self, country, region, policy_id):
@@ -543,15 +736,23 @@ class FakeAPI:
         return 601
 
     def complete_report(self, country, report_id, output):
-        self.calls.append(("complete", report_id))
+        revenue = output["budget"]["state_tax_revenue_impact"]
+        self.calls.append(("complete", report_id, revenue))
 
     def save_user_report(self, country, report_id, **kwargs):
         self.calls.append(("saved", report_id, kwargs["owner"]))
-        return "0b8f4e1a-2c3d-4e5f-8a9b-1c2d3e4f5a6b"
+        return SAVED_UUID
+
+    def repoint_user_report(self, country, report_uuid, report_id, **kwargs):
+        self.calls.append(("repointed", report_uuid, report_id, kwargs["owner"]))
+        if self.repoint_error:
+            raise pa.PublicAPIError("refused", self.repoint_error)
+        return report_uuid
 
     report_url = staticmethod(pa.PublicAPI.report_url)
 
 
+REPORT_CALLS = {"simulation", "report", "complete", "saved", "repointed"}
 OWNER = "5d1c9e7a-3b2f-4c6d-9e8f-7a6b5c4d3e2f"
 
 REFORM = {
@@ -560,45 +761,91 @@ REFORM = {
     "label": "GA HB 12",
     "reform": {"gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0449}},
 }
+BASELINE = {"gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0499}}
+QUIET = {"log": lambda *a: None}
 
 
-def test_score_runs_each_year_and_saves_one_report():
+def _scored(api, years, owner=OWNER, **kwargs):
+    """score(), then save_report() as a --write run does."""
+    scored = sv.score(api, REFORM, years, **QUIET)
+    scored.update(sv.save_report(api, scored, owner, **kwargs, **QUIET))
+    return scored
+
+
+def test_score_runs_each_year_and_saves_nothing():
     api = FakeAPI()
-    scored = sv.score(api, REFORM, [2027, 2028], owner=OWNER, log=lambda *a: None)
+    scored = sv.score(api, REFORM, [2028, 2027], **QUIET)
+    assert scored["years"] == [2027, 2028]
+    assert [call[0] for call in api.calls] == ["policy", "economy", "economy"]
     assert ("economy", 98765, 0, "state/ga", 2027) in api.calls
     assert ("economy", 98765, 0, "state/ga", 2028) in api.calls
+    assert scored["report_id"] is None and scored["app_report_url"] is None
+
+
+def test_save_report_holds_the_latest_year_under_the_owner():
+    api = FakeAPI()
+    scored = _scored(api, [2027, 2028])
     # The baseline simulation uses the stored current-law policy (2).
     assert ("simulation", "state/ga", 2) in api.calls
-    assert ("report", 502, 505, 2027) in api.calls
+    assert ("report", 502, 505, 2028) in api.calls
+    assert ("complete", 601, -707_000_000.0) in api.calls  # 2028's result
     assert ("saved", 601, OWNER) in api.calls
+    assert (scored["report_id"], scored["app_report_id"]) == (601, SAVED_UUID)
+    assert scored["app_report_url"] == f"https://policyengine.org/us/report/{SAVED_UUID}"
+
+
+def test_a_multi_year_record_matches_compute_impacts():
+    revision = "28f355b8931d14fd9705ebe818554f578f1719d6"
+    api = FakeAPI(bundles={2028: {"dataset": OTHER_RELEASE, "data_version": "feedbeef"}})
+    scored = _scored(api, [2027, 2028])
     record = sv.record_for(
         REFORM,
         scored,
-        {"gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0499}},
+        BASELINE,
         multi_year=True,
-        existing_notes={"impacts_by_year": {"2026": {"x": 1}}, "keep": True},
+        existing_notes={
+            "impacts_by_year": {"2026": {"x": 1}},
+            "keep": True,
+            "district_congress": 118,
+            "district_dataset_revision": "stale",
+        },
     )
-    assert record["id"] == "ga-hb12-2027"
-    assert record["budgetary_impact"]["stateRevenueImpact"] == -697_000_000.0
+    # The root is the latest year's, as compute_impacts leaves it.
+    assert record["budgetary_impact"]["stateRevenueImpact"] == -707_000_000.0
     assert record["dataset_name"] == "microcosm-us-2024-local"
+    assert record["dataset_version"].startswith("populace-us-2024-buildp")
     assert record["policyengine_us_version"] == "2.2.2"
     notes = record["model_notes"]
-    assert (
-        notes["scored_via"] == "public_api"
-        and notes["report_id"] == 601
-        and notes["keep"] is True
-    )
+    assert notes["analysis_year"] == 2028
+    assert notes["scored_via"] == "public_api" and notes["report_id"] == 601
+    assert notes["keep"] is True
     assert notes["district_congress"] == 119
-    assert set(notes["impacts_by_year"]) == {"2026", "2027", "2028"}
-    assert (
-        notes["impacts_by_year"]["2028"]["budgetaryImpact"]["stateRevenueImpact"]
-        == -707_000_000.0
+    assert notes["district_dataset_revision"] == "feedbeef"
+    # Other years stay, as compute_impacts keeps them.
+    assert notes["impacts_by_year"]["2026"] == {"x": 1}
+    y2027, y2028 = notes["impacts_by_year"]["2027"], notes["impacts_by_year"]["2028"]
+    assert y2027["budgetaryImpact"]["stateRevenueImpact"] == -697_000_000.0
+    assert y2027["districtCongress"] == 119
+    assert y2027["districtDatasetRevision"] == revision
+    assert y2027["datasetVersion"].startswith("populace-us-2024-buildo")
+    assert y2028["districtDatasetRevision"] == "feedbeef"
+    assert y2028["datasetVersion"].startswith("populace-us-2024-buildp")
+    assert y2028["datasetName"] == "microcosm-us-2024-local"
+
+
+def test_a_single_year_record_replaces_model_notes():
+    scored = sv.score(FakeAPI(), REFORM, [2027], **QUIET)
+    record = sv.record_for(
+        REFORM,
+        scored,
+        None,
+        multi_year=False,
+        existing_notes={"impacts_by_year": {"2026": {"x": 1}}, "keep": True},
     )
-    assert notes["impacts_by_year"]["2028"]["datasetName"] == "microcosm-us-2024-local"
-    assert (
-        scored["app_report_url"]
-        == "https://policyengine.org/us/report/0b8f4e1a-2c3d-4e5f-8a9b-1c2d3e4f5a6b"
-    )
+    notes = record["model_notes"]
+    assert "impacts_by_year" not in notes and "keep" not in notes
+    assert notes["analysis_year"] == 2027 and notes["district_congress"] == 119
+    assert notes["report_id"] is None  # nothing was saved
 
 
 def test_an_enacted_bill_scores_over_its_baseline_policy():
@@ -607,12 +854,61 @@ def test_an_enacted_bill_scores_over_its_baseline_policy():
         **REFORM,
         "baseline": {"gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0519}},
     }
-    sv.score(api, reform, [2027], log=lambda *a: None)
+    scored = sv.score(api, reform, [2027], **QUIET)
+    sv.save_report(api, scored, OWNER, **QUIET)
     assert ("economy", 98765, 98766, "state/ga", 2027) in api.calls
     assert ("simulation", "state/ga", 98766) in api.calls
     assert sv.baseline_values(reform) == {
         "gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0519}
     }
+
+
+def test_a_rerun_points_the_bills_saved_report_at_the_new_numbers():
+    api = FakeAPI()
+    scored = _scored(api, [2027], existing=EXISTING_UUID)
+    assert ("repointed", EXISTING_UUID, 601, OWNER) in api.calls
+    assert not any(call[0] == "saved" for call in api.calls)
+    assert scored["app_report_id"] == EXISTING_UUID
+
+
+@pytest.mark.parametrize(
+    "status, reason", [(404, "isn't under the stored owner"), (409, "is published")]
+)
+def test_a_saved_report_that_cant_be_repointed_is_left_and_a_new_one_saved(
+    status, reason
+):
+    api = FakeAPI(repoint_error=status)
+    scored = sv.score(api, REFORM, [2027], **QUIET)
+    logged = []
+    report = sv.save_report(
+        api, scored, OWNER, existing=EXISTING_UUID, log=logged.append
+    )
+    assert ("repointed", EXISTING_UUID, 601, OWNER) in api.calls
+    assert ("saved", 601, OWNER) in api.calls
+    assert report["app_report_id"] == SAVED_UUID
+    assert any(reason in line and EXISTING_UUID in line for line in logged)
+    assert not any(OWNER in line for line in logged)
+
+
+def test_any_other_repoint_failure_stops_the_run():
+    api = FakeAPI(repoint_error=500)
+    scored = sv.score(api, REFORM, [2027], **QUIET)
+    with pytest.raises(pa.PublicAPIError):
+        sv.save_report(api, scored, OWNER, existing=EXISTING_UUID, **QUIET)
+    assert not any(call[0] == "saved" for call in api.calls)
+
+
+def _pgrst204(column, table):
+    return Exception(
+        f"{{'code': 'PGRST204', 'message': \"Could not find the '{column}' column "
+        f"of '{table}' in the schema cache\"}}"
+    )
+
+
+NOT_NULL = (
+    "{'code': '23502', 'message': 'null value in column \"id\" of relation "
+    "\"research\" violates not-null constraint'}"
+)
 
 
 class Table:
@@ -632,24 +928,25 @@ class Table:
         return self
 
     def execute(self):
-        last = self.db.log[-1]
-        if last[0] in self.db.missing and any(
-            k in last[2] for k in self.db.missing[last[0]]
-        ):
-            raise Exception("{'code': 'PGRST204', 'message': 'column does not exist'}")
+        table, _, data = self.db.log[-1]
+        if table in self.db.fail:
+            raise Exception(self.db.fail[table])
+        missing = [k for k in self.db.missing.get(table, ()) if k in data]
+        if missing:
+            raise _pgrst204(missing[0], table)
         return types.SimpleNamespace(data=[])
 
 
 class DB:
-    def __init__(self, missing=None):
-        self.log, self.missing = [], missing or {}
+    def __init__(self, missing=None, fail=None):
+        self.log, self.missing, self.fail = [], missing or {}, fail or {}
 
     def table(self, name):
         return Table(self, name)
 
 
 def test_write_sets_the_report_link_and_falls_back_before_migration_010(capsys):
-    scored = sv.score(FakeAPI(), REFORM, [2027], log=lambda *a: None)
+    scored = _scored(FakeAPI(), [2027])
     record = sv.record_for(REFORM, scored, None, multi_year=False)
     db = DB()
     sv.write(db, copy.deepcopy(record), scored)
@@ -667,6 +964,34 @@ def test_write_sets_the_report_link_and_falls_back_before_migration_010(capsys):
     assert db.log[-1][0] == "reform_impacts"
     assert db.log[-1][2]["model_notes"]["app_report_url"] == scored["app_report_url"]
     assert "010_add_app_v3_bill_fields.sql" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "error, missing",
+    [
+        (str(_pgrst204("app_report_id", "research")), True),
+        ("{'code': '42703', 'message': 'column research.app_report_url does not exist'}", True),
+        (NOT_NULL, False),
+        (str(_pgrst204("title", "research")), False),
+        ("column app_report_id is fine, the server is not", False),
+    ],
+)
+def test_only_a_missing_report_column_counts_as_missing(error, missing):
+    assert sv._missing_column(Exception(error)) is missing
+
+
+def test_write_raises_any_other_database_error(capsys):
+    scored = _scored(FakeAPI(), [2027])
+    record = sv.record_for(REFORM, scored, None, multi_year=False)
+    db = DB(fail={"research": NOT_NULL})
+    with pytest.raises(Exception, match="23502"):
+        sv.write(db, copy.deepcopy(record), scored)
+    # No fallback write of the link into model_notes.
+    assert [entry[:2] for entry in db.log] == [
+        ("reform_impacts", "upsert"),
+        ("research", "update"),
+    ]
+    assert "Warning" not in capsys.readouterr().out
 
 
 # ============== the saved report's owner ==============
@@ -710,18 +1035,22 @@ class OwnerQuery:
                 db.owners.setdefault(row["reform_id"], row["owner_uuid"])
                 return types.SimpleNamespace(data=[])
         if self.table == "research" and self.op[0] == "select":
+            if self.op[1] == "app_report_id":
+                return types.SimpleNamespace(
+                    data=[{"app_report_id": db.research_report}]
+                )
             return types.SimpleNamespace(
                 data=[{"id": "ga-hb12-2027", "state": "GA", "title": "GA HB 12"}]
             )
+        if self.table == "research" and self.op[0] == "update":
+            db.research_report = self.op[1].get("app_report_id", db.research_report)
         if self.table == "reform_impacts" and self.op[0] == "select":
             return types.SimpleNamespace(
                 data=[
                     {
                         "reform_params": REFORM["reform"],
-                        "baseline_params": {
-                            "gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0499}
-                        },
-                        "model_notes": {},
+                        "baseline_params": BASELINE,
+                        "model_notes": db.notes,
                     }
                 ]
             )
@@ -736,6 +1065,8 @@ class OwnerDB:
             racer,
             [],
         )
+        self.research_report = None  # research.app_report_id
+        self.notes = {}  # reform_impacts.model_notes
 
     def table(self, name):
         return OwnerQuery(self, name)
@@ -796,23 +1127,38 @@ def test_a_database_error_never_repeats_the_owner():
     assert err.value.__cause__ is None and err.value.__suppress_context__
 
 
-def test_without_an_owner_each_saved_report_gets_a_random_one():
-    saved = []
+def test_saved_report_id_reads_research_then_the_pre_010_link():
+    db = OwnerDB()
+    assert sv.saved_report_id(db, "ga-hb12-2027") is None
+    db.research_report = EXISTING_UUID
+    assert sv.saved_report_id(db, "ga-hb12-2027") == EXISTING_UUID
 
-    class Session(FakeSession):
-        def request(self, method, url, **kwargs):
-            if url.endswith("/v2/user-reports"):
-                saved.append(kwargs["headers"]["PolicyEngine-Unauthenticated-User"])
-                return Response(
-                    201, {"status": "ok", "result": {"item": {"id": str(uuid.uuid4())}}}
-                )
-            return super().request(method, url, **kwargs)
+    def no_010(op):
+        if op == ("select", "app_report_id"):
+            return Exception(
+                "{'code': '42703', 'message': 'column research.app_report_id does not exist'}"
+            )
+        return None
 
-    api, _ = api_with(Session())
-    api.save_user_report("us", 601)
-    api.save_user_report("us", 601)
-    assert len(set(saved)) == 2
-    assert all(uuid.UUID(owner).version == 4 for owner in saved)
+    db = OwnerDB(error=no_010)
+    db.notes = {"app_report_url": f"https://policyengine.org/us/report/{EXISTING_UUID}"}
+    assert sv.saved_report_id(db, "ga-hb12-2027") == EXISTING_UUID
+
+
+def _cli(monkeypatch, api, db=None):
+    monkeypatch.setattr(sv.PublicAPI, "from_env", classmethod(lambda cls: api))
+    if db is not None:
+        monkeypatch.setitem(
+            sys.modules, "supabase", types.SimpleNamespace(create_client=lambda *a: db)
+        )
+        monkeypatch.setenv("SUPABASE_URL", "https://example.invalid")
+        monkeypatch.setenv("SUPABASE_KEY", "test")
+
+
+def _reform_file(tmp_path):
+    reform_file = tmp_path / "reform.json"
+    reform_file.write_text(json.dumps({**REFORM, "_stored_baseline_params": BASELINE}))
+    return reform_file
 
 
 def test_write_run_saves_under_the_stored_owner_and_never_prints_it(
@@ -861,35 +1207,93 @@ def test_write_run_saves_under_the_stored_owner_and_never_prints_it(
             assert owner not in json.dumps(args, default=str)
 
 
-def test_a_run_without_write_keeps_no_owner(monkeypatch, capsys, tmp_path):
+def test_a_rerun_with_write_keeps_the_bills_saved_report(monkeypatch, capsys):
+    api, db = FakeAPI(), OwnerDB()
+    _cli(monkeypatch, api, db)
+    args = ["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"]
+    assert sv.main(args) == 0
+    owner = db.owners["ga-hb12-2027"]
+    assert ("saved", 601, owner) in api.calls
+    assert db.research_report == SAVED_UUID
+    api.calls.clear()
+    assert sv.main(args) == 0
+    assert ("repointed", SAVED_UUID, 601, owner) in api.calls
+    assert not any(call[0] == "saved" for call in api.calls)
+    assert db.research_report == SAVED_UUID  # the same link
+    printed = capsys.readouterr()
+    assert owner not in printed.out + printed.err
+
+
+def test_a_run_without_write_saves_no_report(monkeypatch, capsys, tmp_path):
+    # The real client: any call but the policy and the economy runs is an
+    # unexpected path, so a simulation, report or saved report fails here.
+    session = FakeSession(
+        {
+            ("POST", "/us/policy"): [
+                Response(201, {"status": "ok", "result": {"policy_id": 98765}})
+            ],
+            ("GET", "/us/economy/98765/over/0"): [OK],
+        }
+    )
+    api, _ = api_with(session)
+    _cli(monkeypatch, api)
+    out = tmp_path / "out.json"
+    args = [
+        "--reform-json", str(_reform_file(tmp_path)), "--year", "2027",
+        "--multi-year", "--through", "2028", "--output", str(out),
+    ]  # fmt: skip
+    assert sv.main(args) == 0
+    assert {call["path"] for call in session.calls} == {
+        "/us/policy",
+        "/us/economy/98765/over/0",
+    }
+    assert "no App v3 report saved" in capsys.readouterr().out
+    stored = json.loads(out.read_text())
+    assert stored["app_report_id"] is None and stored["app_report_url"] is None
+    assert stored["record"]["model_notes"]["analysis_year"] == 2028
+
+
+@pytest.mark.parametrize(
+    "flags, message",
+    [
+        (
+            ["--year", "2028", "--multi-year", "--through", "2026"],
+            "--through 2026 is before the first year, 2028",
+        ),
+        # Without --year, the first year is the reform's (2027).
+        (["--multi-year", "--through", "2026"], "--through 2026 is before the first year, 2027"),
+        (["--year", "2027", "--through", "2028"], "--through needs --multi-year"),
+    ],
+)
+def test_bad_year_flags_stop_before_any_call(monkeypatch, capsys, tmp_path, flags, message):
     api = FakeAPI()
-    monkeypatch.setattr(sv.PublicAPI, "from_env", classmethod(lambda cls: api))
-    reform_file = tmp_path / "reform.json"
-    reform_file.write_text(
-        json.dumps(
-            {
-                **REFORM,
-                "_stored_baseline_params": {
-                    "gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0499}
-                },
-            }
-        )
+    _cli(monkeypatch, api)
+    with pytest.raises(SystemExit) as stop:
+        sv.main(["--reform-json", str(_reform_file(tmp_path)), *flags])
+    assert stop.value.code == 2
+    assert message in capsys.readouterr().err
+    assert api.calls == []
+
+
+def test_analysis_years():
+    assert sv.analysis_years(2027, None, False) == [2027]
+    assert sv.analysis_years(2027, None, True) == [2027]
+    assert sv.analysis_years(2026, 2028, True) == [2026, 2027, 2028]
+    assert sv.analysis_years(2027, 2027, True) == [2027]
+
+
+def test_a_missing_revenue_prints_n_a_and_still_writes(monkeypatch, capsys, tmp_path):
+    api, db = FakeAPI(no_revenue=True), OwnerDB()
+    _cli(monkeypatch, api, db)
+    out = tmp_path / "out.json"
+    args = ["--reform-id", "ga-hb12-2027", "--write", "--output", str(out)]
+    assert sv.main(args) == 0
+    assert "revenue change n/a (2027)" in capsys.readouterr().out
+    stored = json.loads(out.read_text())
+    assert stored["record"]["budgetary_impact"]["stateRevenueImpact"] is None
+    assert any(
+        table == "reform_impacts" and op == "upsert" for table, op, _, _ in db.log
     )
-    assert (
-        sv.main(
-            [
-                "--reform-json",
-                str(reform_file),
-                "--year",
-                "2027",
-                "--output",
-                str(tmp_path / "out.json"),
-            ]
-        )
-        == 0
-    )
-    assert ("saved", 601, None) in api.calls
-    assert "random owner that isn't kept" in capsys.readouterr().out
 
 
 # ============== comparisons ==============
@@ -909,6 +1313,23 @@ def test_a_run_without_write_keeps_no_owner(monkeypatch, capsys, tmp_path):
             (300e3, "sign taken from PolicyEngine's estimate"),
         ),
         ("FY2028", -1.0, (None, "no amount found")),
+        # Review cases: a parenthesized year is not accounting style, a
+        # spaced hyphen between years is a range, a count of filers is not
+        # money, and a multi-year total still reads (it is flagged
+        # separately, by multi_year_window).
+        ("$50 million revenue increase (2027)", -1e6, (50e6, "")),
+        ("FY2027 - 2028: $5M revenue gain", -1e6, (5e6, "")),
+        ("affects 1.2 million filers and reduces revenue by $50M", 1e6, (-50e6, "")),
+        (
+            "$1.2 billion over 10 years",
+            -1e9,
+            (-1.2e9, "sign taken from PolicyEngine's estimate"),
+        ),
+        ("($5.0M)", 1e6, (-5e6, "")),
+        ("$-5M", 1e6, (-5e6, "")),
+        ("$50M capital gains tax cut", 1e6, (-50e6, "")),
+        ("cuts taxes; the first year is $12.5 million", 1e6, (-12.5e6, "")),
+        ("affects 1.2 million filers", -1.0, (None, "no amount found")),
     ],
 )
 def test_parse_amount(text, pe, expected):
@@ -917,6 +1338,66 @@ def test_parse_amount(text, pe, expected):
         expected[0] if expected[0] is None else pytest.approx(expected[0]),
         expected[1],
     )
+
+
+@pytest.mark.parametrize(
+    "text, window",
+    [
+        ("$1.2 billion over 10 years", "10 years"),
+        ("five-year cost of $300 million", "5 years"),
+        ("over the next three years, -$90M", "3 years"),
+        ("FY2027-2031 total: -$1.1B", "FY2027-2031"),
+        ("2027–2031 total $400M loss", "2027-2031"),
+        ("$12M over the FY2027-29 biennium", "FY2027-2029"),
+        ("$9M cumulative", "cumulative"),
+        # One year, or no window given.
+        ("FY2027 - 2028: $5M revenue gain", None),
+        ("-$40M in FY2027-28", None),
+        ("-$83.6M (annual)", None),
+        ("$50 million revenue increase (2027)", None),
+        ("1-year cost of $5M", None),
+        (None, None),
+    ],
+)
+def test_multi_year_window(text, window):
+    assert ce.multi_year_window(text) == window
+
+
+def test_a_multi_year_estimate_is_not_banded():
+    bill = {
+        "pe_estimate": -120e6,
+        "fiscal_note": {
+            "source": "Legislative Fiscal Office fiscal note",
+            "estimate": -600e6,
+            "window": "FY2027-2031",
+            "url": "https://example.org/note",
+        },
+        "key_findings": [
+            "Tax Foundation: $1.2 billion over 10 years — https://taxfoundation.org/y",
+            "ITEP: -$118M (2027) — https://itep.org/z",
+        ],
+    }
+    note, tf, itep = ce.comparisons(bill)
+    assert (note["multi_year"], note["ratio"], note["band"]) == (True, None, None)
+    assert note["window"] == "FY2027-2031"
+    assert (tf["multi_year"], tf["ratio"], tf["band"]) == (True, None, None)
+    assert (tf["estimate"], tf["window"]) == (-1.2e9, "10 years")
+    assert (itep["multi_year"], itep["band"]) == (False, "under_10")
+    table = ce.markdown([note, tf, itep], -120e6)
+    assert (
+        "| −$1.20B | −$120.0M | — | multi-year window (10 years), not compared |"
+        in table
+    )
+    assert "| 1.02 | under 10% |" in table
+
+
+def test_a_finding_without_an_amount_is_reported(capsys):
+    bill = {
+        "pe_estimate": -1e6,
+        "key_findings": ["Somebody: affects 1.2 million filers — https://example.org"],
+    }
+    assert ce.comparisons(bill) == []
+    assert "no dollar amount read" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -1019,6 +1500,7 @@ def test_comparison_rows_from_every_source():
         "estimate",
         "unit",
         "window",
+        "multi_year",
         "pe_estimate",
         "ratio",
         "band",
@@ -1080,6 +1562,13 @@ def test_write_falls_back_before_migration_010(capsys):
     db = DB()
     assert ce.write(db, "ga-hb12-2027", [{"source": "x"}], None) is True
     assert db.log[0][2] == {"id": "ga-hb12-2027", "comparisons": [{"source": "x"}]}
+
+
+def test_comparison_write_raises_any_other_database_error(capsys):
+    db = DB(fail={"validation_metadata": NOT_NULL})
+    with pytest.raises(Exception, match="23502"):
+        ce.write(db, "ga-hb12-2027", [{"source": "x"}], None)
+    assert "Warning" not in capsys.readouterr().out
 
 
 def test_calibration_note_flags_paths_the_trace_does_not_record():

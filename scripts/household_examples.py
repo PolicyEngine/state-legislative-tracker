@@ -50,7 +50,8 @@ Usage:
 
 Needs PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (scripts/public_api.py).
 There is no local fallback: the numbers must be App v3's. --reform-id and
---write also need SUPABASE_URL and SUPABASE_KEY, and --write needs
+--write also need SUPABASE_URL and SUPABASE_KEY (any of these can be set in
+.env.local or .env), and --write needs
 scripts/sql/013_add_household_examples.sql applied.
 """
 
@@ -69,7 +70,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import score_via_api as sv  # noqa: E402
-from public_api import PublicAPI  # noqa: E402
+from public_api import PublicAPI, load_env  # noqa: E402
 
 COUNTRY = "us"
 VIA = "public_api"
@@ -405,9 +406,12 @@ def changes(
     restated: set | None = None,
 ) -> list[dict]:
     """The lines that changed by at least $1, largest change first, at most
-    MAX_CHANGES. A line with the same rounded values as a headline amount or
-    a line already listed restates it and is skipped (restated holds the
-    headline pairs)."""
+    MAX_CHANGES. A line with the same rounded values as a headline amount
+    restates it and is skipped (restated holds the headline pairs). So is an
+    intermediate stage of a computed amount (a name with "_before_", such as
+    ga_income_tax_before_refundable_credits) with the same values as a line
+    already listed. Two other lines with the same values are both listed:
+    two credits of $450 each are two changes, not one."""
     prefix = f"{state.lower()}_"
     rows = []
     for name in sorted(set(baseline) & set(reform)):
@@ -431,13 +435,16 @@ def changes(
             r["variable"],
         )
     )
-    seen = set(restated or ())
+    headline_pairs = set(restated or ())
+    listed = set()
     kept = []
     for row in rows:
         pair = (row["baseline"], row["reform"])
-        if pair in seen:
+        if pair in headline_pairs or (
+            "_before_" in row["variable"] and pair in listed
+        ):
             continue
-        seen.add(pair)
+        listed.add(pair)
         kept.append(row)
         if len(kept) == MAX_CHANGES:
             break
@@ -739,20 +746,29 @@ def check_writable(supabase, reform_id: str) -> None:
 
 
 def write(supabase, reform_id: str, obj: dict) -> None:
+    """Set household_examples on the bill's existing row (check_writable
+    found it). An update, not an upsert, so it never makes a row with
+    nothing else in it; LookupError if the row has gone."""
     try:
-        supabase.table("reform_impacts").upsert(
-            {"id": reform_id, "household_examples": obj}
-        ).execute()
+        result = (
+            supabase.table("reform_impacts")
+            .update({"household_examples": obj})
+            .eq("id", reform_id)
+            .execute()
+        )
     except Exception as e:
         if _missing_column(e):
             raise MissingColumn(MISSING_COLUMN_MESSAGE) from e
         raise
+    if not result.data:
+        raise LookupError(f"reform_impacts has no row for {reform_id}; nothing written")
 
 
 # ============== CLI ==============
 
 
 def main(argv=None) -> int:
+    load_env()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--reform-id", help="Read reform_params from Supabase")
@@ -841,6 +857,9 @@ def main(argv=None) -> int:
         except MissingColumn as e:
             print(e, file=sys.stderr)
             return 3
+        except LookupError as e:
+            print(e, file=sys.stderr)
+            return 1
         print("  saved to reform_impacts.household_examples")
     return 0
 

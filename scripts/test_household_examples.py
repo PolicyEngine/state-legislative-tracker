@@ -361,17 +361,18 @@ def test_changes_filter_sort_and_cap():
     variables = {f"v{i}": meta(f"line {i}") for i in range(10)}
     variables["ga_tied"] = meta("Georgia tied line")
     variables["also_tied"] = meta("Another tied line")
-    variables["v1_copy"] = meta("restates v1")
+    variables["v1_before_credits"] = meta("v1 before credits")
     baseline = {name: 1000.0 for name in variables}
     reform = dict(baseline)
     for i, delta in enumerate([5, -900, 40, 0.99, 250, -2, 1.0, 70, 8, 0.4]):
         reform[f"v{i}"] = 1000.0 + delta
     reform["ga_tied"], reform["also_tied"] = 700.0, 1300.0
-    reform["v1_copy"] = reform["v1"]
+    reform["v1_before_credits"] = reform["v1"]
     rows = he.changes(baseline, reform, variables, "GA", restated={(1000, 1070)})
     # $1 and over only; largest first; a tie puts the state's own line
-    # first; a line restating a headline pair (v7) or a listed line
-    # (v1_copy) is skipped; at most five.
+    # first; a line restating a headline pair (v7), or an intermediate
+    # stage with a listed line's values (v1_before_credits), is skipped; at
+    # most five.
     assert [r["variable"] for r in rows] == ["v1", "ga_tied", "also_tied", "v4", "v2"]
     assert len(rows) == he.MAX_CHANGES
     assert rows[0] == {
@@ -386,6 +387,25 @@ def test_changes_filter_sort_and_cap():
     assert [r["variable"] for r in he.changes(*small, variables, "GA")] == [
         "v6"
     ]  # exactly $1 counts; 99 cents does not
+
+
+def test_two_lines_with_the_same_change_are_both_listed():
+    variables = {
+        "ga_ctc": meta("Georgia child tax credit"),
+        "ga_eitc": meta("Georgia EITC"),
+        "ga_income_tax_before_refundable_credits": meta("GA tax before refundable"),
+    }
+    baseline = {"ga_ctc": 0.0, "ga_eitc": 0.0}
+    reform = {"ga_ctc": 450.0, "ga_eitc": 450.0}
+    baseline["ga_income_tax_before_refundable_credits"] = 900.0
+    reform["ga_income_tax_before_refundable_credits"] = 450.0
+    rows = he.changes(baseline, reform, variables, "GA")
+    # Two credits of $450 are two changes; the tax line differs, so it stays.
+    assert [r["variable"] for r in rows] == [
+        "ga_ctc",
+        "ga_eitc",
+        "ga_income_tax_before_refundable_credits",
+    ]
 
 
 def test_a_result_missing_a_headline_amount_is_an_error():
@@ -648,7 +668,8 @@ class Query:
     def __init__(self, db, op, data=None):
         self.db, self.op, self.data = db, op, data
 
-    def eq(self, *a):
+    def eq(self, column, value):
+        self.db.filters.append((self.op, column, value))
         return self
 
     def execute(self):
@@ -656,7 +677,8 @@ class Query:
         error = self.db.errors.get(self.op)
         if error:
             raise Exception(error)
-        return types.SimpleNamespace(data=self.db.rows if self.op == "select" else [])
+        rows = self.db.rows if self.op in ("select", "update") else []
+        return types.SimpleNamespace(data=rows)
 
 
 class FakeDB:
@@ -666,7 +688,7 @@ class FakeDB:
             if rows is None
             else rows
         )
-        self.errors, self.log = errors or {}, []
+        self.errors, self.log, self.filters = errors or {}, [], []
 
     def table(self, name):
         assert name == "reform_impacts"
@@ -675,8 +697,8 @@ class FakeDB:
     def select(self, columns):
         return Query(self, "select", columns)
 
-    def upsert(self, data):
-        return Query(self, "upsert", data)
+    def update(self, data):
+        return Query(self, "update", data)
 
 
 @pytest.fixture
@@ -686,6 +708,12 @@ def files(tmp_path):
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps([SPEC, COUPLE, SINGLE]))
     return tmp_path, reform, spec
+
+
+@pytest.fixture(autouse=True)
+def no_env_files(monkeypatch):
+    """main() reads .env.local and .env; the tests use only what they set."""
+    monkeypatch.setattr(he, "load_env", lambda: None)
 
 
 def _cli(monkeypatch, api, db):
@@ -730,14 +758,23 @@ def test_write_before_the_migration_says_so_and_computes_nothing(
     assert api.calls == [] and [op for op, _ in db.log] == ["select"]
 
 
-def test_write_fails_clearly_if_the_column_vanishes_before_the_upsert():
+def test_write_fails_clearly_if_the_column_vanishes_before_the_update():
     db = FakeDB(
         errors={
-            "upsert": "{'code': 'PGRST204', 'message': 'household_examples column'}"
+            "update": "{'code': 'PGRST204', 'message': 'household_examples column'}"
         }
     )
     with pytest.raises(he.MissingColumn, match="013_add_household_examples.sql"):
         he.write(db, "ga-hb12-2027", {"examples": []})
+
+
+def test_write_updates_only_the_bills_existing_row():
+    with pytest.raises(LookupError, match="no row for ga-hb12-2027"):
+        he.write(FakeDB(rows=[]), "ga-hb12-2027", {"examples": []})
+    db = FakeDB()
+    he.write(db, "ga-hb12-2027", {"examples": []})
+    assert db.log == [("update", {"household_examples": {"examples": []}})]
+    assert db.filters == [("update", "id", "ga-hb12-2027")]
 
 
 def test_write_needs_the_bills_row(monkeypatch, capsys, files):
@@ -796,6 +833,6 @@ def test_the_cli_computes_writes_and_saves_the_table(monkeypatch, capsys, files)
     assert he.problems(stored, "GA") == [] and len(stored["examples"]) == 3
     assert table.read_text() == he.markdown(stored)
     op, data = db.log[-1]
-    assert op == "upsert" and data["id"] == "ga-hb12-2027"
-    assert data["household_examples"] == stored
+    assert op == "update" and data == {"household_examples": stored}
+    assert db.filters[-1] == ("update", "id", "ga-hb12-2027")
     assert "saved to reform_impacts.household_examples" in capsys.readouterr().out

@@ -354,8 +354,10 @@ When `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET` are set, score the bi
 ```bash
 # Score, save the App v3 report, write reform_impacts (and research.app_report_id/url)
 python scripts/score_via_api.py --reform-id {research-id} --write
-# Phase-in bills: every year through the last one
+# Phase-in bills: every year through the last one (--through needs --multi-year)
 python scripts/score_via_api.py --reform-id {research-id} --year 2026 --multi-year --through 2028 --write
+# Check the numbers first without saving anything (no App v3 report, no database write)
+python scripts/score_via_api.py --reform-id {research-id} --output /tmp/{research-id}-api.json
 
 # Compare with every outside estimate; store comparisons and calibration_check
 python scripts/compare_estimates.py --reform-id {research-id} --write --markdown /tmp/{research-id}-comparisons.md
@@ -364,8 +366,8 @@ python scripts/compare_estimates.py --reform-id {research-id} --write --markdown
 Then, per `docs/APP_V3_BILL_CONTRACT.md`:
 
 - **Copy the intake fields onto research.** Take `sponsors`, `introduced_date` and `bill_text_url` from the bill's `processed_bills` row, and set `session_name` and `session_year` (the session's first year). Before migration 010, skip the fields research doesn't have yet.
-- **Put the comparison table in the PR body.** It goes under "Validation", from `/tmp/{research-id}-comparisons.md`. Each row has its tier (official, think tank, approximation) and gap band (under 10%, 10–25%, 25–50%, over 50%). Scorecard rows are our nearest scored bills, not this bill: say so.
-- **Link the App v3 report** (`app_report_url`) at the top of the PR body. Reviewers check the same numbers readers will see.
+- **Put the comparison table in the PR body.** It goes under "Validation", from `/tmp/{research-id}-comparisons.md`. Each row has its tier (official, think tank, approximation) and gap band (under 10%, 10–25%, 25–50%, over 50%). Scorecard rows are our nearest scored bills, not this bill: say so. A row marked "multi-year window, not compared" is an estimate over several years (a 10-year or biennial total, say); it has no band, because our number is for one year. Compare it by hand only with PolicyEngine numbers for the same years.
+- **Link the App v3 report** (`app_report_url`) at the top of the PR body. Reviewers check the same numbers readers will see. Only `--write` saves the report, for the latest year scored; a run without it saves nothing. Rerunning `--write` for a bill points its existing saved report at the new numbers, so the link stays the same.
 - **Never print or paste the report owner.** `--write` keeps each bill's saved-report owner in the private `app_report_owners` table (migration 014), and whoever has it controls the saved report. The script never prints it; don't query it into the session, a log or the PR.
 - **The household chart (Phase 5b)** still runs locally; it is optional when policyengine-us isn't installed.
 

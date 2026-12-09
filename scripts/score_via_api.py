@@ -2,8 +2,10 @@
 """Score a bill through the Public API App v3 uses (p451), not a local run.
 
 The numbers are then App v3's numbers: the same dataset (the ACS local-area
-release for a state) and model version, from the same cache. The run also
-saves an App v3 report anyone can open, and the bill's review PR links it.
+release for a state) and model version, from the same cache. A --write run
+also saves an App v3 report anyone can open, and the bill's review PR links
+it. A run without --write scores only: it saves no report, so it leaves
+nothing behind in App v3.
 
 The result is written in the shapes scripts/compute_impacts.py writes
 (scripts/db_schema.py), so the tracker and App v3 read it unchanged. Two
@@ -22,10 +24,16 @@ Usage:
     python scripts/score_via_api.py --reform-json /tmp/reform-config.json --output out.json
     python scripts/score_via_api.py --reform-id ok-sb2156 --year 2026 --multi-year --through 2028 --write
 
+--through needs --multi-year and a year no earlier than --year (or the
+reform's first year). The saved report shows the latest year scored, the
+year the record's root fields hold. A bill that already has a saved report
+from an earlier --write run keeps it: it is pointed at the new numbers, so
+its link stays the same (save_report).
+
 Needs PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (scripts/public_api.py);
 --reform-id and --write also need SUPABASE_URL and SUPABASE_KEY, and --write
 needs migration 014 (the private table that holds each bill's saved-report
-owner; see report_owner). A reform
+owner; see report_owner). They can be set in .env.local or .env. A reform
 that names a built-in policyengine-us reform (_use_reform) has no Public API
 form and is refused: score it with compute_impacts.py.
 """
@@ -43,9 +51,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from public_api import PublicAPI  # noqa: E402
+from public_api import PublicAPI, PublicAPIError, load_env  # noqa: E402
 
 COUNTRY = "us"
+SOURCE_NOTE = "Scored by the state legislative tracker through the Public API"
 # Each bill's saved-report owner: private, closed to the app's anon role.
 OWNERS_TABLE = "app_report_owners"
 OWNERS_MIGRATION = "scripts/sql/014_add_app_report_owners.sql"
@@ -215,7 +224,13 @@ def dataset_from_bundle(result: dict) -> dict:
 
 
 def map_result(result: dict, state: str) -> dict:
-    """An API economy result as compute_impacts' impacts dict."""
+    """An API economy result as compute_impacts' impacts dict.
+
+    For a state, stateRevenueImpact is the API's state_tax_revenue_impact:
+    the change in the state tax total the API counts for each household.
+    compute_impacts sums the change in state_income_tax over tax units, so
+    the two measures are close but not the same variable, and a bill scored
+    both ways need not match to the dollar."""
     budget = result.get("budget") or {}
     revenue = budget.get(
         "tax_revenue_impact" if state == "us" else "state_tax_revenue_impact"
@@ -248,17 +263,47 @@ def map_result(result: dict, state: str) -> dict:
     return impacts
 
 
+def district_congress_notes(impacts: dict) -> dict:
+    """compute_impacts.district_congress_notes: which Congress's districts
+    the district results use, and the dataset revision they came from. Empty
+    without district results."""
+    congress = impacts.get("districtCongress")
+    if not impacts.get("districtImpacts") or congress is None:
+        return {}
+    notes = {"district_congress": congress}
+    if impacts.get("districtDatasetRevision"):
+        notes["district_dataset_revision"] = impacts["districtDatasetRevision"]
+    return notes
+
+
 # ============== Scoring ==============
 
 
-def score(
-    api, reform: dict, years: list[int], *, owner: str | None = None, log=print
-) -> dict:
-    """Run the reform for each year; save the App v3 report for the first.
+def analysis_years(year: int, through: int | None, multi_year: bool) -> list[int]:
+    """The years to score: year alone, or with multi_year every year from
+    year through `through`. --through without --multi-year, or before the
+    first year, is refused (ValueError) rather than ignored."""
+    if through is None:
+        return [year]
+    if not multi_year:
+        raise ValueError(
+            "--through needs --multi-year; without it only one year is scored"
+        )
+    if through < year:
+        raise ValueError(f"--through {through} is before the first year, {year}")
+    return list(range(year, through + 1))
+
+
+def score(api, reform: dict, years: list[int], *, log=print) -> dict:
+    """Run the reform for each year. Nothing is saved in App v3 here:
+    save_report does that, on --write runs only.
 
     reform: {"id", "state", "label", "reform", "baseline"?} (publish-reform's
-    config shape). owner: the bill's private saved-report owner
-    (report_owner); None saves the report under a random owner nobody keeps."""
+    config shape). The dataset is the latest year's, as the record's root
+    fields are."""
+    years = sorted(set(years))
+    if not years:
+        raise ValueError("no years to score")
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
@@ -272,37 +317,77 @@ def score(
         f"  policy {policy_id} over {'current law' if baseline_id == 0 else f'policy {baseline_id}'}, {region}"
     )
 
-    by_year, results = {}, {}
+    by_year, results, datasets = {}, {}, {}
     for year in years:
         log(f"  economy {year}...")
         results[year] = api.economy(COUNTRY, policy_id, baseline_id, region, year)
         by_year[year] = map_result(results[year], state)
-
-    first = years[0]
-    # The economy route reads policy 0 as current law; a simulation needs the
-    # stored current-law policy itself.
-    baseline_sim = api.create_simulation(
-        COUNTRY, region, baseline_id or current_law_id()
-    )
-    reform_sim = api.create_simulation(COUNTRY, region, policy_id)
-    report_id = api.create_report(COUNTRY, baseline_sim, reform_sim, first)
-    api.complete_report(COUNTRY, report_id, results[first])
-    report_uuid = api.save_user_report(
-        COUNTRY,
-        report_id,
-        name=label,
-        source_note="Scored by the state legislative tracker through the Public API",
-        owner=owner,
-    )
+        datasets[year] = dataset_from_bundle(results[year])
     return {
         "policy_id": policy_id,
         "baseline_policy_id": baseline_id,
+        "region": region,
+        "label": label,
+        # Set by save_report on a --write run.
+        "report_id": None,
+        "app_report_id": None,
+        "app_report_url": None,
+        "dataset": datasets[years[-1]],
+        "datasets_by_year": datasets,
+        "impacts_by_year": by_year,
+        "results": results,
+        "years": years,
+    }
+
+
+def save_report(
+    api, scored: dict, owner: str, *, existing: str | None = None, log=print
+) -> dict:
+    """Save the App v3 report for a --write run: two simulations, a report
+    holding the latest year's result (the year record_for puts at the root),
+    and the saved report readers open, under the bill's private owner
+    (report_owner). Returns {report_id, app_report_id, app_report_url}.
+
+    existing is the bill's saved report from an earlier --write run
+    (saved_report_id). It is pointed at the new report, keeping its UUID and
+    link, so reruns leave no old saved report behind. When it can't be
+    (404: it is gone, or was saved under another owner before migration 014;
+    409: it is published), a new one is saved and the old one is left as it
+    is. The owner is never printed."""
+    year = scored["years"][-1]
+    region = scored["region"]
+    # The economy route reads policy 0 as current law; a simulation needs the
+    # stored current-law policy itself.
+    baseline_sim = api.create_simulation(
+        COUNTRY, region, scored["baseline_policy_id"] or current_law_id()
+    )
+    reform_sim = api.create_simulation(COUNTRY, region, scored["policy_id"])
+    report_id = api.create_report(COUNTRY, baseline_sim, reform_sim, year)
+    api.complete_report(COUNTRY, report_id, scored["results"][year])
+    fields = {"name": scored["label"], "source_note": SOURCE_NOTE}
+    report_uuid = None
+    if existing:
+        try:
+            report_uuid = api.repoint_user_report(
+                COUNTRY, existing, report_id, owner=owner, **fields
+            )
+            log(f"  pointed the bill's saved report at report {report_id} ({year})")
+        except PublicAPIError as e:
+            if e.status not in (404, 409):
+                raise
+            reason = (
+                "is published" if e.status == 409 else "isn't under the stored owner"
+            )
+            log(
+                f"  the bill's saved report {existing} {reason} ({e.status}); "
+                "saving a new one and leaving that one as it is"
+            )
+    if report_uuid is None:
+        report_uuid = api.save_user_report(COUNTRY, report_id, owner=owner, **fields)
+    return {
         "report_id": report_id,
         "app_report_id": report_uuid,
         "app_report_url": api.report_url(COUNTRY, report_uuid),
-        "dataset": dataset_from_bundle(results[first]),
-        "impacts_by_year": by_year,
-        "years": years,
     }
 
 
@@ -344,6 +429,16 @@ def baseline_values(reform: dict) -> dict | None:
     return values
 
 
+def _notes_dict(notes) -> dict:
+    """Stored model_notes as a dict (older rows may hold a JSON string)."""
+    if isinstance(notes, str):
+        try:
+            notes = json.loads(notes)
+        except json.JSONDecodeError:
+            return {}
+    return dict(notes) if isinstance(notes, dict) else {}
+
+
 def record_for(
     reform: dict,
     scored: dict,
@@ -351,30 +446,26 @@ def record_for(
     multi_year: bool,
     existing_notes: dict | None = None,
 ) -> dict:
-    """The reform_impacts row, as compute_impacts writes it."""
-    first = scored["years"][0]
-    root = scored["impacts_by_year"][first]
+    """The reform_impacts row, as compute_impacts.write_to_supabase writes it.
+
+    The root fields, analysis_year and the dataset come from the latest year
+    scored. With multi_year, each year goes into model_notes.impacts_by_year
+    with its own dataset and district tags, and the other years and notes
+    already stored are kept. Without it, model_notes is replaced, as
+    compute_impacts' single-year write replaces it, so no impacts_by_year
+    from an earlier run is left beside the new numbers."""
+    latest = scored["years"][-1]
+    root = scored["impacts_by_year"][latest]
     dataset = scored["dataset"]
-    notes = dict(existing_notes or {})
-    notes.update(
-        {
-            "analysis_year": first,
-            "scored_via": "public_api",
-            "policy_id": scored["policy_id"],
-            "baseline_policy_id": scored["baseline_policy_id"],
-            "report_id": scored["report_id"],
-            "dataset_uri": dataset["uri"],
-            "dataset_sha256": dataset["sha256"],
-        }
-    )
-    if root.get("districtImpacts") and root.get("districtCongress"):
-        notes["district_congress"] = root["districtCongress"]
-        if root.get("districtDatasetRevision"):
-            notes["district_dataset_revision"] = root["districtDatasetRevision"]
+    datasets = scored.get("datasets_by_year") or {}
+    notes = {}
     if multi_year:
+        notes = _notes_dict(existing_notes)
         by_year = dict(notes.get("impacts_by_year") or {})
-        for year, impacts in scored["impacts_by_year"].items():
-            by_year[str(year)] = {
+        for year in scored["years"]:
+            impacts = scored["impacts_by_year"][year]
+            year_dataset = datasets.get(year) or dataset
+            entry = {
                 "budgetaryImpact": impacts["budgetaryImpact"],
                 "povertyImpact": impacts["povertyImpact"],
                 "childPovertyImpact": impacts["childPovertyImpact"],
@@ -382,10 +473,33 @@ def record_for(
                 "decileImpact": impacts["decileImpact"],
                 "districtImpacts": impacts.get("districtImpacts"),
                 "computedAt": impacts["computedAt"],
-                "datasetName": dataset["name"],
-                "datasetVersion": dataset["version"],
+                "datasetName": year_dataset["name"],
+                "datasetVersion": year_dataset["version"],
             }
+            district = district_congress_notes(impacts)
+            if district:
+                entry["districtCongress"] = district["district_congress"]
+                if "district_dataset_revision" in district:
+                    entry["districtDatasetRevision"] = district[
+                        "district_dataset_revision"
+                    ]
+            by_year[str(year)] = entry
         notes["impacts_by_year"] = by_year
+        # The root district results are this write's, so the root tag is too.
+        notes.pop("district_congress", None)
+        notes.pop("district_dataset_revision", None)
+    notes.update(
+        {
+            "analysis_year": latest,
+            "scored_via": "public_api",
+            "policy_id": scored["policy_id"],
+            "baseline_policy_id": scored["baseline_policy_id"],
+            "report_id": scored.get("report_id"),
+            "dataset_uri": dataset["uri"],
+            "dataset_sha256": dataset["sha256"],
+            **district_congress_notes(root),
+        }
+    )
     return {
         "id": reform["id"],
         "computed": True,
@@ -411,8 +525,17 @@ def record_for(
 _MISSING_WARNED = set()
 
 
-def _missing_column(err) -> bool:
-    return "PGRST204" in str(err) or "column" in str(err)
+REPORT_COLUMNS = ("app_report_id", "app_report_url")
+
+
+def _missing_column(err, columns=REPORT_COLUMNS) -> bool:
+    """A missing-column error (PostgREST PGRST204, Postgres 42703) that
+    names one of columns. Any other error, such as a not-null violation, is
+    not one, so it is raised rather than read as a missing migration."""
+    text = str(err)
+    return any(code in text for code in ("PGRST204", "42703")) and any(
+        column in text for column in columns
+    )
 
 
 def _missing_table(err) -> bool:
@@ -466,6 +589,42 @@ def report_owner(supabase, reform_id: str) -> str:
     if not rows:
         raise SystemExit(f"{reform_id}: no report owner stored in {OWNERS_TABLE}")
     return str(uuid.UUID(str(rows[0]["owner_uuid"])))
+
+
+def saved_report_id(supabase, reform_id: str) -> str | None:
+    """The bill's saved App v3 report from an earlier --write run, or None:
+    research.app_report_id, or before migration 010 the link write() keeps
+    in reform_impacts.model_notes. The UUID is the public link, not the
+    owner."""
+    value = None
+    try:
+        rows = (
+            supabase.table("research")
+            .select("app_report_id")
+            .eq("id", reform_id)
+            .execute()
+            .data
+        )
+        value = rows[0].get("app_report_id") if rows else None
+    except Exception as e:
+        if not _missing_column(e):
+            raise
+    if not value:
+        rows = (
+            supabase.table("reform_impacts")
+            .select("model_notes")
+            .eq("id", reform_id)
+            .execute()
+            .data
+        )
+        url = _notes_dict(rows[0].get("model_notes") if rows else None).get(
+            "app_report_url"
+        )
+        value = str(url).rstrip("/").rsplit("/", 1)[-1] if url else None
+    try:
+        return str(uuid.UUID(str(value))) if value else None
+    except ValueError:
+        return None
 
 
 def load_reform(supabase, reform_id: str) -> dict:
@@ -522,7 +681,12 @@ def write(supabase, record: dict, scored: dict) -> None:
         ).eq("id", record["id"]).execute()
 
 
+def _amount(value) -> str:
+    return "n/a" if value is None else f"{value:,.0f}"
+
+
 def main(argv=None) -> int:
+    load_env()
     parser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--reform-id", help="Read reform_params from Supabase")
@@ -545,14 +709,17 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--output",
-        help="Write the reform_impacts row and report link here; nothing to Supabase",
+        help="Write the reform_impacts row (and, with --write, the report link) here",
     )
     parser.add_argument(
         "--write",
         action="store_true",
-        help="Upsert reform_impacts and set the research report link",
+        help="Save the App v3 report, upsert reform_impacts and set the research "
+        "report link. Without it, nothing is saved in App v3 or Supabase",
     )
     args = parser.parse_args(argv)
+    if args.through is not None and not args.multi_year:
+        parser.error("--through needs --multi-year; without it only one year is scored")
 
     api = PublicAPI.from_env()
     if api is None:
@@ -570,24 +737,36 @@ def main(argv=None) -> int:
         reform = load_reform(supabase, args.reform_id)
     else:
         reform = json.loads(Path(args.reform_json).read_text())
-    year = args.year or effective_year(reform["reform"])
-    years = list(range(year, (args.through or year) + 1)) if args.multi_year else [year]
+    try:
+        years = analysis_years(
+            args.year or effective_year(reform["reform"]),
+            args.through,
+            args.multi_year,
+        )
+    except ValueError as e:
+        parser.error(str(e))
 
     # Before any compute, so a missing 014 stops the run early. The owner is
     # never printed.
-    owner = report_owner(supabase, reform["id"]) if args.write else None
+    owner = existing = None
+    if args.write:
+        owner = report_owner(supabase, reform["id"])
+        existing = saved_report_id(supabase, reform["id"])
     print(
         f"Scoring {reform['id']} ({reform['state'].upper()}) through the Public API, {years[0]}-{years[-1]}"
     )
-    if owner is None:
-        print("  without --write, the saved report gets a random owner that isn't kept")
-    scored = score(api, reform, years, owner=owner)
+    scored = score(api, reform, years)
+    if args.write:
+        scored.update(save_report(api, scored, owner, existing=existing))
+    else:
+        print("  no App v3 report saved: without --write the run only scores")
     baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
     record = record_for(
         reform, scored, baseline_params, args.multi_year, reform.get("_stored_notes")
     )
     revenue = record["budgetary_impact"]["stateRevenueImpact"]
-    print(f"  revenue change {revenue:,.0f}; report {scored['app_report_url']}")
+    report = f"; report {scored['app_report_url']}" if scored["app_report_url"] else ""
+    print(f"  revenue change {_amount(revenue)} ({years[-1]}){report}")
 
     if args.output:
         Path(args.output).write_text(

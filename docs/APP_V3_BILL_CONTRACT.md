@@ -45,6 +45,7 @@ Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `0
   "estimate": -680000000,
   "unit": "usd",
   "window": "FY2028",
+  "multi_year": false,
   "pe_estimate": -697798094,
   "ratio": 1.0262,
   "band": "under_10",
@@ -56,6 +57,8 @@ Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `0
 - `tier`: `official` (state fiscal or revenue office, JCT, CBO), `think_tank`, or `approximation` (our own derivation from administrative data).
 - `kind`: `fiscal_note`, `revenue_estimate`, `third_party`, or `scorecard` (our nearest scored bill, with its own ratio).
 - `ratio` is `pe_estimate / estimate`, rounded to four places; in the example, −697,798,094 / −680,000,000 = 1.0262.
+- `window` is the period the estimate covers, when known. `multi_year` is true when the estimate covers more than one year ("over 10 years", "five-year", "FY2027-2031", "biennium", "cumulative"); `window` then holds that span, and `ratio` and `band` are null, because the PolicyEngine estimate is for one year. A range of two adjacent years ("FY2027-28") is one fiscal year. The review PR's table shows such a row as "multi-year window (…), not compared".
+- `estimate` is read from the text in `research.key_findings` by `parse_amount` in `scripts/compare_estimates.py`: the first `$` amount (a number without `$` counts only next to "dollars" or "USD", so a count such as "1.2 million filers" is never money). Its sign comes from a minus on the amount itself, then the sign word nearest the amount ("loss", "cut", "increase"), then accounting-style parentheses around a `$` amount ("($5.0M)"); otherwise from PolicyEngine's estimate, which `note` then says. A finding with no amount is left out, with a line in the run's output.
 - `band`, from |ratio − 1|: `under_10` (below 0.10), `10_to_25` (0.10 up to 0.25), `25_to_50` (0.25 up to 0.50), `over_50` (0.50 and above). An exact edge goes to the wider band on both sides of 1: ratios of 0.9 and 1.1 are both `10_to_25`. These are the thresholds the bill-review PRs already use. Planned (#246): `band_of` in `scripts/compare_estimates.py` applies them, and rounds |ratio − 1| to four places before it compares, so floating-point error does not move a ratio of 0.9 into `under_10`.
 - Every estimate found is recorded, including ones the analysis does not match, following the comparables process (policyengine-scorecard `docs/COMPARABLES.md`).
 
@@ -63,11 +66,13 @@ Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `0
 
 ## 4. The saved report
 
-`/encode-bill` scores through the Public API, which runs the dataset and model version App v3 runs. The calls are `POST /us/policy`, then `GET /us/economy/{id}/over/0?region=state/{st}&time_period={year}`, then `POST /v2/user-reports`. Its UUID is `app_report_id`, and `https://policyengine.org/us/report/{uuid}` opens it for anyone. A CI run needs a Public API machine credential: the tracker repository secrets `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET`, added on 3 December 2026 for an API v1 client. Where they aren't set (including runs on a laptop), `/encode-bill` keeps scoring with `scripts/compute_impacts.py`.
+`/encode-bill` scores through the Public API, which runs the dataset and model version App v3 runs. Scoring is `POST /us/policy`, then `GET /us/economy/{id}/over/0?region=state/{st}&time_period={year}` for each year. Only a `score_via_api.py --write` run then saves the report: two `POST /us/simulation`, `POST /us/report` and `PATCH /us/report` with the latest year's result (the year the row's root fields hold), then `POST /v2/user-reports`. Its UUID is `app_report_id`, and `https://policyengine.org/us/report/{uuid}` opens it for anyone. A run without `--write` (a dry run, or `--output` alone) saves no report and leaves nothing behind in App v3. A CI run needs a Public API machine credential: the tracker repository secrets `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET`, added on 3 December 2026 for an API v1 client. Where they aren't set (including runs on a laptop), `/encode-bill` keeps scoring with `scripts/compute_impacts.py`.
 
-The saved report is created signed out, under a `PolicyEngine-Unauthenticated-User` UUID. API v1 takes that UUID as the owner's only credential: anyone who has it can rename the saved report, point it at other numbers, delete it, or sign in and keep it. So each bill's owner is random, made on the bill's first `score_via_api.py --write` run, and kept only in `app_report_owners` (`014_add_app_report_owners.sql`), which the app's anon and authenticated roles can't read. It is never derived from the reform ID, printed, or put in the repository, a PR or a log. Until 014 is applied, `--write` stops before scoring; a run without `--write` saves its report under a random owner that isn't kept.
+A later `--write` run for the same bill keeps the bill's saved report: `PATCH /v2/user-reports/{app_report_id}` points it at the new report, so its UUID and link stay the same and no older saved report is left behind. If that is refused, because the saved report is gone or was saved under another owner before 014 (404) or is published (409), the run saves a new one, links the bill to it, and leaves the old one as it is.
 
-This is temporary. The API is adding saved reports that belong to no one, which only a server client with a new Auth0 permission can create, and they open at `/us/report/{id}` like any other. When that lands, `score()` creates the bill's report through the new route and stores its link, and the temporary saved report is deleted with the stored owner.
+The saved report is created signed out, under a `PolicyEngine-Unauthenticated-User` UUID. API v1 takes that UUID as the owner's only credential: anyone who has it can rename the saved report, point it at other numbers, delete it, or sign in and keep it. So each bill's owner is random, made on the bill's first `score_via_api.py --write` run, and kept only in `app_report_owners` (`014_add_app_report_owners.sql`), which the app's anon and authenticated roles can't read. It is never derived from the reform ID, printed, or put in the repository, a PR or a log. Until 014 is applied, `--write` stops before scoring. A run without `--write` saves no report, so it needs no owner.
+
+This is temporary. The API is adding saved reports that belong to no one, which only a server client with a new Auth0 permission can create, and they open at `/us/report/{id}` like any other. When that lands, `save_report()` creates the bill's report through the new route and stores its link, and the temporary saved report is deleted with the stored owner.
 
 ## 5. Household examples
 
@@ -122,7 +127,7 @@ Each analyzed bill gets example households, normally three. They're chosen for t
   - the four amounts above;
   - variables the model defines as sums of others (their parts show the change);
   - totals that restate them (other net income measures, total tax, poverty gaps);
-  - a line whose rounded before and after equal a headline amount's, or a line already listed.
+  - a line whose rounded before and after equal a headline amount's, and an intermediate stage of a computed amount (a name with `_before_`) whose rounded before and after equal a line already listed. Two other lines with the same before and after are both listed: two credits of $450 each are two changes.
 - **`summary`** describes the household; `filing_status` is the one the model computed.
 - **`id`** is kebab-case and unique within the bill. **`label` and `reason`** are plain English, one sentence each, with no advocacy (PolicyEngine is nonpartisan): who the household is, and why it shows the bill's effect.
 - **`model_version`** is the policyengine-us version the Public API reports in `/us/metadata`. **`via`** is `public_api`.
