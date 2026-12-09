@@ -149,12 +149,13 @@ jobs:
           path: encode-in
 
       - name: Install Claude Code and dependencies
-        # Claude Code is pinned, so a flag change (--max-budget-usd,
-        # --allowedTools) can't break the daily run; raise the version on
-        # purpose. Modal is for the ACS local-area slices compute uses, and
+        # Claude Code is pinned to a stable release (npm's "stable" tag), so
+        # a flag change (--max-budget-usd, --allowedTools) can't break the
+        # daily run; raise the version on purpose, and check that a headless
+        # run still refuses an edit outside encode-out/. Modal is for the ACS local-area slices compute uses, and
         # pypdf for scripts/fetch_document.py.
         env:
-          CLAUDE_CODE_VERSION: "2.1.339"
+          CLAUDE_CODE_VERSION: "2.1.332"
         run: |
           npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
           pip install policyengine-us-data numpy pyyaml python-dotenv huggingface_hub modal requests pypdf
