@@ -27,10 +27,11 @@ App v3's feed shows `published` bill rows only (policyengine-app-v2#1658), so me
 | `review_pr_url`, `approved_at` | `research` | `publish-bill.yml` | provenance; days from filing to approval |
 | `comparisons` | `validation_metadata` | comparison step of `/encode-bill` | Validation tab table |
 | `calibration_check` | `validation_metadata` | `scripts/readiness_lookup.py` via `/encode-bill` | planned: Validation tab, calibrated and uncalibrated inputs. No App v3 PR reads it yet (a follow-up to policyengine-app-v2#1658) |
+| `household_examples` | `reform_impacts` | `/encode-bill` (`scripts/household_examples.py --write`), once migration 013 is applied | planned: the report's household examples, each with "Open in the household builder" (section 5). No App v3 PR reads it yet |
 
 Copies onto `research` are deliberate. App v3 reads `research` with `select=*`, so new columns there need no change in App v3. It reads `processed_bills` and `validation_metadata` with fixed column lists, and a list that names a missing column fails the whole read, so the whole bill feed fails. So App v3 reads a new column on either table in a separate query that can fail on its own, as it does for `comparisons` (policyengine-app-v2#1658) and for `reform_impacts.baseline_params`, or adds it to the fixed list only once the migration is applied everywhere App v3 reads from.
 
-Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `010_add_app_v3_bill_fields.sql`. Both use `ADD COLUMN IF NOT EXISTS`. 009 to 012 were applied to the production database on 3 December 2026, under these file names; a new migration takes the next free number (013 or later). The importer saves without its columns, printing one warning, if 009 is missing.
+Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `010_add_app_v3_bill_fields.sql`. Both use `ADD COLUMN IF NOT EXISTS`. 009 to 012 were applied to the production database on 3 December 2026, under these file names; a new migration takes the next free number (013 or later). `013_add_household_examples.sql` adds `reform_impacts.household_examples` and is not applied yet; tracker #229 also wants 013, so whichever merges second renumbers. The importer saves without its columns, printing one warning, if 009 is missing.
 
 ## 3. Comparison rows
 
@@ -44,6 +45,7 @@ Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `0
   "estimate": -680000000,
   "unit": "usd",
   "window": "FY2028",
+  "multi_year": false,
   "pe_estimate": -697798094,
   "ratio": 1.0262,
   "band": "under_10",
@@ -55,6 +57,8 @@ Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `0
 - `tier`: `official` (state fiscal or revenue office, JCT, CBO), `think_tank`, or `approximation` (our own derivation from administrative data).
 - `kind`: `fiscal_note`, `revenue_estimate`, `third_party`, or `scorecard` (our nearest scored bill, with its own ratio).
 - `ratio` is `pe_estimate / estimate`, rounded to four places; in the example, −697,798,094 / −680,000,000 = 1.0262.
+- `window` is the period the estimate covers, when known. `multi_year` is true when the estimate covers more than one year ("over 10 years", "five-year", "FY2027-2031", "biennium", "cumulative"); `window` then holds that span, and `ratio` and `band` are null, because the PolicyEngine estimate is for one year. A range of two adjacent years ("FY2027-28") is one fiscal year. The review PR's table shows such a row as "multi-year window (…), not compared".
+- `estimate` is read from the text in `research.key_findings` by `parse_amount` in `scripts/compare_estimates.py`: the first `$` amount (a number without `$` counts only next to "dollars" or "USD", so a count such as "1.2 million filers" is never money). Its sign comes from a minus on the amount itself, then the sign word nearest the amount ("loss", "cut", "increase"), then accounting-style parentheses around a `$` amount ("($5.0M)"); otherwise from PolicyEngine's estimate, which `note` then says. A finding with no amount is left out, with a line in the run's output.
 - `band`, from |ratio − 1|: `under_10` (below 0.10), `10_to_25` (0.10 up to 0.25), `25_to_50` (0.25 up to 0.50), `over_50` (0.50 and above). An exact edge goes to the wider band on both sides of 1: ratios of 0.9 and 1.1 are both `10_to_25`. These are the thresholds the bill-review PRs already use. Planned (#246): `band_of` in `scripts/compare_estimates.py` applies them, and rounds |ratio − 1| to four places before it compares, so floating-point error does not move a ratio of 0.9 into `under_10`.
 - Every estimate found is recorded, including ones the analysis does not match, following the comparables process (policyengine-scorecard `docs/COMPARABLES.md`).
 
@@ -62,4 +66,74 @@ Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `0
 
 ## 4. The saved report
 
-`/encode-bill` scores through the Public API, which runs the dataset and model version App v3 runs. The calls are `POST /us/policy`, then `GET /us/economy/{id}/over/0?region=state/{st}&time_period={year}`, then `POST /v2/user-reports`. Its UUID is `app_report_id`, and `https://policyengine.org/us/report/{uuid}` opens it for anyone. A CI run needs a Public API machine credential: the tracker repository secrets `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET`, added on 3 December 2026 for an API v1 client. Where they aren't set (including runs on a laptop), `/encode-bill` keeps scoring with `scripts/compute_impacts.py`.
+`/encode-bill` scores through the Public API, which runs the dataset and model version App v3 runs. Scoring is `POST /us/policy`, then `GET /us/economy/{id}/over/0?region=state/{st}&time_period={year}` for each year. Only a `score_via_api.py --write` run then saves the report: two `POST /us/simulation`, `POST /us/report` and `PATCH /us/report` with the latest year's result (the year the row's root fields hold), then `POST /v2/user-reports`. Its UUID is `app_report_id`, and `https://policyengine.org/us/report/{uuid}` opens it for anyone. A run without `--write` (a dry run, or `--output` alone) saves no report and leaves nothing behind in App v3. A CI run needs a Public API machine credential: the tracker repository secrets `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET`, added on 3 December 2026 for an API v1 client. Where they aren't set (including runs on a laptop), `/encode-bill` keeps scoring with `scripts/compute_impacts.py`.
+
+A later `--write` run for the same bill keeps the bill's saved report: `PATCH /v2/user-reports/{app_report_id}` points it at the new report, so its UUID and link stay the same and no older saved report is left behind. If that is refused, because the saved report is gone or was saved under another owner before 014 (404) or is published (409), the run saves a new one, links the bill to it, and leaves the old one as it is.
+
+The saved report is created signed out, under a `PolicyEngine-Unauthenticated-User` UUID. API v1 takes that UUID as the owner's only credential: anyone who has it can rename the saved report, point it at other numbers, delete it, or sign in and keep it. So each bill's owner is random, made on the bill's first `score_via_api.py --write` run, and kept only in `app_report_owners` (`014_add_app_report_owners.sql`), which the app's anon and authenticated roles can't read. It is never derived from the reform ID, printed, or put in the repository, a PR or a log. Until 014 is applied, `--write` stops before scoring. A run without `--write` saves no report, so it needs no owner.
+
+This is temporary. The API is adding saved reports that belong to no one, which only a server client with a new Auth0 permission can create, and they open at `/us/report/{id}` like any other. When that lands, `save_report()` creates the bill's report through the new route and stores its link, and the temporary saved report is deleted with the stored owner.
+
+## 5. Household examples
+
+Each analyzed bill gets example households, normally three. They're chosen for the bill in `/encode-bill`, computed under current law and under the bill for the analysis year through the Public API, reviewed in the bill-review PR, and shown in the App v3 bill report. As with the society-wide numbers, App v3 shows the stored, reviewed numbers, and "Open in the household builder" recomputes live from `household`.
+
+`reform_impacts.household_examples` (JSONB, `013_add_household_examples.sql`) holds them; null means none yet. `/encode-bill` writes it with `scripts/household_examples.py --write` once the migration is applied; until then the script stops with a message and the table goes in the PR body only. When App v3 starts reading it, it should do so in a separate query that can fail on its own, as it reads `baseline_params`, until 013 is applied everywhere App v3 reads from.
+
+```json
+{
+  "year": 2027,
+  "computed_at": "2027-01-20T15:00:00Z",
+  "model_version": "policyengine-us 2.2.2",
+  "via": "public_api",
+  "examples": [
+    {
+      "id": "single-parent-two-children",
+      "label": "Single parent with two children, earning $35,000",
+      "reason": "The bill's new credit goes to families with children under 6 and incomes under $50,000.",
+      "household": {
+        "people": {
+          "you": {"age": {"2027": 32}, "employment_income": {"2027": 35000}},
+          "your first dependent": {"age": {"2027": 3}, "is_tax_unit_dependent": {"2027": true}},
+          "your second dependent": {"age": {"2027": 7}, "is_tax_unit_dependent": {"2027": true}}
+        },
+        "tax_units": {"your tax unit": {"members": ["you", "your first dependent", "your second dependent"]}},
+        "families": {"your family": {"members": ["…"]}},
+        "spm_units": {"your household": {"members": ["…"]}},
+        "marital_units": {
+          "your marital unit": {"members": ["you"]},
+          "your first dependent's marital unit": {"members": ["your first dependent"]},
+          "your second dependent's marital unit": {"members": ["your second dependent"]}
+        },
+        "households": {"your household": {"members": ["…"], "state_name": {"2027": "GA"}}}
+      },
+      "summary": {"adults": 1, "children": 2, "children_ages": [3, 7], "earnings": 35000, "filing_status": "HEAD_OF_HOUSEHOLD", "state": "GA"},
+      "baseline": {"household_net_income": 41234, "state_income_tax": 812, "federal_income_tax": -4100, "household_benefits": 5200},
+      "reform": {"household_net_income": 41684, "state_income_tax": 362, "federal_income_tax": -4100, "household_benefits": 5200},
+      "net_income_change": 450,
+      "changes": [
+        {"variable": "ga_ctc", "label": "Georgia child tax credit", "baseline": 0, "reform": 450}
+      ]
+    }
+  ]
+}
+```
+
+- **Count and amounts:** 1 to 3 examples; three is the norm. Amounts are annual dollars for `year`, rounded to whole dollars (halves away from zero).
+- **`household`** is the situation sent to the model, inputs only, in the shape and with the names App v3's household builder uses (`you`, `your partner`, `your first dependent`, `your tax unit`, `your household`), so the builder opens it as is. The Public API reads the household's year from the age of `you`.
+- **`baseline` and `reform`** hold four amounts: `household_net_income`, `state_income_tax`, `federal_income_tax` (the model's `income_tax`) and `household_benefits`.
+- **`net_income_change`** is `reform.household_net_income` − `baseline.household_net_income`, taken from the rounded amounts so the stored numbers add up.
+- **`changes`** lists only the model's yearly dollar variables whose value changed by at least $1, each summed over the household's members, largest absolute change first, at most 5. `label` is the model's label. Four kinds of line are left out:
+  - the four amounts above;
+  - variables the model defines as sums of others (their parts show the change);
+  - totals that restate them (other net income measures, total tax, poverty gaps);
+  - a line whose rounded before and after equal a headline amount's, and an intermediate stage of a computed amount (a name with `_before_`) whose rounded before and after equal a line already listed. Two other lines with the same before and after are both listed: two credits of $450 each are two changes.
+- **`summary`** describes the household; `filing_status` is the one the model computed.
+- **`id`** is kebab-case and unique within the bill. **`label` and `reason`** are plain English, one sentence each, with no advocacy (PolicyEngine is nonpartisan): who the household is, and why it shows the bill's effect.
+- **`model_version`** is the policyengine-us version the Public API reports in `/us/metadata`. **`via`** is `public_api`.
+- **Choosing the three** (in `/encode-bill`), all living in the bill's state:
+  1. the household the bill's main provision targets, at a typical income for that group;
+  2. a typical household for the state (for example married, two children, near the state's median household income);
+  3. a contrast that shows the bill's shape: where a phase-out or cap bites, a higher earner, or a household the bill leaves unchanged.
+
+`problems()` in `scripts/household_examples.py` checks an object against these rules, and the script refuses to write one that fails.

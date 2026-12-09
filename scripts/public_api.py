@@ -1,0 +1,549 @@
+"""A small client for the Public API calls App v3 makes for a state report.
+
+/encode-bill scores a bill through these calls (p451), so the tracker's
+numbers are the numbers App v3 shows: the same dataset, model version and
+cache. Since 2026-11-17 the Public API refuses requests without a server
+credential, so every call carries an Auth0 client-credentials token.
+
+Shapes, from PolicyEngine/policyengine-api (master, December 2026):
+
+- Token: POST https://{tenant}/oauth/token with grant_type
+  client_credentials, client_id, client_secret and audience, the way the
+  API's own .github/scripts/request_ci_server_token.sh asks. Production:
+  tenant policyengine-api.uk.auth0.com, audience https://api.policyengine.org/
+  (docs/migration/cloud-run-operations.md). The client's ID must be on the
+  API's PUBLIC_API_SERVER_CLIENT_IDS (libs/server_credentials.py).
+- POST /{country}/policy {"label", "data"} -> result.policy_id; 201 new,
+  200 when an identical policy exists (routes/policy_routes.py).
+- GET /{country}/economy/{policy}/over/{baseline}?region=&time_period= ->
+  status "computing" until "ok" with the result; a failed run is 502 with
+  retry_after_seconds (routes/economy_routes.py, query_parameters.py).
+- POST /{country}/simulation {"population_id", "population_type":
+  "geography", "policy_id"} and POST /{country}/report {"simulation_1_id",
+  "simulation_2_id", "year"} -> result.id; PATCH /{country}/report {"id",
+  "status": "complete", "output": <JSON string>}, as App v3 marks a report
+  complete (app-v2 ReportAdapter.toCompletedReportPayload).
+- POST /{country}/household {"data": <situation>, "label"} ->
+  result.household_id; GET /{country}/household/{id}/policy/{policy_id} ->
+  result, the situation with every yearly variable computed for the year of
+  people.you.age (routes/household_routes.py,
+  services/household_calculation_service.py). These are the calls App v3's
+  household builder makes (app-v2 api/household.ts createHousehold, then
+  api/householdCalculation.ts fetchHouseholdCalculationWithBundle).
+- GET /{country}/metadata -> result: variables (label, unit, entity,
+  definitionPeriod, adds, subtracts), current_law_id and version, the
+  country package version the API runs (routes/metadata_routes.py,
+  country.py build_metadata).
+- POST /v2/user-reports?country_id= {"country_id", "legacy_report_id", ...}
+  -> result.item.id, a UUID anyone can open at /{country}/report/{uuid}
+  (/v2/shared-reports). A server names the owner with the
+  PolicyEngine-Unauthenticated-User header, a canonical UUID
+  (fastapi_routes/v2/user_auth_support.py). That UUID is the owner's only
+  credential, so the tracker keeps each bill's owner secret (see
+  save_user_report).
+- PATCH /v2/user-reports/{uuid}?country_id= {"legacy_report_id", ...}, as
+  the same owner, points the saved report at another v1 report and keeps its
+  UUID; 404 when the saved report is gone or has another owner, 409 when it
+  is published (fastapi_routes/v2/user_reports/routes.py).
+
+Environment: PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (required),
+PUBLIC_API_URL, PUBLIC_API_AUTH0_DOMAIN and PUBLIC_API_AUDIENCE (production
+by default; staging is staging-api.policyengine.org with
+policyengine-api-staging.uk.auth0.com). The scripts read .env.local and .env
+too (load_env).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import quote
+
+DEFAULT_API_URL = "https://api.policyengine.org"
+DEFAULT_AUTH0_DOMAIN = "policyengine-api.uk.auth0.com"
+DEFAULT_AUDIENCE = "https://api.policyengine.org/"
+APP_URL = "https://policyengine.org"
+COUNTRIES = {"us"}
+REGION = re.compile(r"^(us|state/[a-z]{2}|congressional_district/[a-z]{2}-\d{2})$")
+UNAUTHENTICATED_USER_HEADER = "PolicyEngine-Unauthenticated-User"
+# Renew a token this long before Auth0 says it expires.
+TOKEN_MARGIN_SECONDS = 60
+# A household calculation or the metadata on a cold API worker can take
+# minutes; App v3 waits 4 for a household.
+HOUSEHOLD_TIMEOUT_SECONDS = 300
+# An economy poll that gets no usable answer is retried after 15s, 30s,
+# 60s, ... (at most 240s each), within the run's deadline.
+RETRY_WAIT_SECONDS = 15
+RETRY_MAX_WAIT_SECONDS = 240
+# Gateway answers that say nothing about the run itself.
+RETRY_STATUSES = (502, 503, 504)
+
+
+class PublicAPIError(RuntimeError):
+    def __init__(self, message: str, status: int | None = None, body=None):
+        super().__init__(message)
+        self.status = status
+        self.body = body
+
+
+def _country(country: str) -> str:
+    if country not in COUNTRIES:
+        raise ValueError(f"country must be one of {sorted(COUNTRIES)}, not {country!r}")
+    return quote(country, safe="")
+
+
+def _int_id(value, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer, not {value!r}")
+    return value
+
+
+def _owner(owner) -> str:
+    """A saved report's owner as a canonical UUID. The error never repeats
+    the value: it is the owner's only credential."""
+    try:
+        return str(uuid.UUID(str(owner)))
+    except ValueError:
+        raise ValueError("the saved report's owner must be a UUID") from None
+
+
+def _seconds(value) -> float | None:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def load_env() -> None:
+    """Read .env.local, then .env, from the repository root, as
+    compute_impacts.py reads .env.local. Variables already set win. Skipped
+    when python-dotenv isn't installed."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    root = Path(__file__).resolve().parent.parent
+    for name in (".env.local", ".env"):
+        if (root / name).exists():
+            load_dotenv(root / name)
+
+
+class PublicAPI:
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        *,
+        base_url: str = DEFAULT_API_URL,
+        auth0_domain: str = DEFAULT_AUTH0_DOMAIN,
+        audience: str = DEFAULT_AUDIENCE,
+        session=None,
+        clock=time.time,
+        sleep=time.sleep,
+    ):
+        import requests
+
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.base_url = base_url.rstrip("/")
+        self.token_url = (
+            f"https://{auth0_domain.removeprefix('https://').rstrip('/')}/oauth/token"
+        )
+        self.audience = audience
+        self.session = session or requests.Session()
+        self.clock = clock
+        self.sleep = sleep
+        self._token: str | None = None
+        self._token_expires = 0.0
+
+    @classmethod
+    def from_env(cls, **kwargs) -> PublicAPI | None:
+        """The client, or None while the credential isn't set."""
+        client_id = os.environ.get("PUBLIC_API_CLIENT_ID")
+        client_secret = os.environ.get("PUBLIC_API_CLIENT_SECRET")
+        if not client_id or not client_secret:
+            return None
+        return cls(
+            client_id,
+            client_secret,
+            base_url=os.environ.get("PUBLIC_API_URL") or DEFAULT_API_URL,
+            auth0_domain=os.environ.get("PUBLIC_API_AUTH0_DOMAIN")
+            or DEFAULT_AUTH0_DOMAIN,
+            audience=os.environ.get("PUBLIC_API_AUDIENCE") or DEFAULT_AUDIENCE,
+            **kwargs,
+        )
+
+    # ---------- auth ----------
+
+    def token(self) -> str:
+        """A server token, reused until shortly before it expires."""
+        if self._token and self.clock() < self._token_expires:
+            return self._token
+        response = self.session.post(
+            self.token_url,
+            json={
+                "grant_type": "client_credentials",
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+                "audience": self.audience,
+            },
+            timeout=30,
+        )
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if response.status_code != 200 or not body.get("access_token"):
+            reason = ": ".join(
+                str(body[k]) for k in ("error", "error_description") if body.get(k)
+            )
+            raise PublicAPIError(
+                f"Auth0 refused the token request ({response.status_code}{', ' + reason if reason else ''})",
+                response.status_code,
+            )
+        self._token = body["access_token"]
+        expires_in = float(body.get("expires_in") or 3600)
+        self._token_expires = self.clock() + max(0.0, expires_in - TOKEN_MARGIN_SECONDS)
+        return self._token
+
+    # ---------- transport ----------
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params=None,
+        body=None,
+        headers=None,
+        timeout=120,
+    ):
+        all_headers = {"Authorization": f"Bearer {self.token()}", **(headers or {})}
+        response = self.session.request(
+            method,
+            f"{self.base_url}{path}",
+            params=params,
+            json=body,
+            headers=all_headers,
+            timeout=timeout,
+        )
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {"message": response.text[:300]}
+        return response.status_code, payload
+
+    def _ok(self, method: str, path: str, ok=(200, 201), **kwargs):
+        status, payload = self._request(method, path, **kwargs)
+        if status not in ok:
+            message = payload.get("message") if isinstance(payload, dict) else payload
+            raise PublicAPIError(
+                f"{method} {path} gave {status}: {message}", status, payload
+            )
+        return payload
+
+    # ---------- v1 ----------
+
+    def create_policy(self, country: str, data: dict, label: str | None = None) -> int:
+        """Store a reform (or a baseline) and return its policy ID."""
+        payload = self._ok(
+            "POST", f"/{_country(country)}/policy", body={"label": label, "data": data}
+        )
+        return int(payload["result"]["policy_id"])
+
+    def economy(
+        self,
+        country: str,
+        policy_id: int,
+        baseline_policy_id: int,
+        region: str,
+        year: int,
+        *,
+        poll_seconds: float = 10,
+        timeout_seconds: float = 3600,
+        max_failure_wait: float = 180,
+        max_failure_retries: int = 2,
+        max_retries: int = 5,
+    ) -> dict:
+        """The economy result, polling while it computes.
+
+        A failed run answers 502 with retry_after_seconds, how long the API
+        keeps returning that failure before a request starts a new run. A
+        wait no longer than max_failure_wait is waited out and retried, up to
+        max_failure_retries times; a longer one raises.
+
+        A poll that gets no usable answer is retried with backoff
+        (RETRY_WAIT_SECONDS, doubling), up to max_retries times in a row: no
+        response (a connection error or a timeout), a 502 with a null
+        retry_after_seconds (the API got no answer from the simulation
+        service and stored nothing, so the next request tries again), a 503
+        or 504, or a body that isn't a JSON object. No wait runs past the
+        deadline, timeout_seconds from the first poll; a poll that still has
+        no result there raises."""
+        import requests
+
+        if not REGION.match(region):
+            raise ValueError(
+                f"region {region!r} is not a US national, state or district region"
+            )
+        path = (
+            f"/{_country(country)}/economy/{_int_id(policy_id, 'policy_id')}"
+            f"/over/{_int_id(baseline_policy_id, 'baseline_policy_id')}"
+        )
+        params = {"region": region, "time_period": str(int(year))}
+        no_response = (
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+            requests.exceptions.ChunkedEncodingError,
+        )
+        deadline = self.clock() + timeout_seconds
+        failures = retries = 0
+        while True:
+            status = payload = problem = None
+            try:
+                status, payload = self._request("GET", path, params=params)
+            except no_response as error:
+                problem = f"no response ({type(error).__name__})"
+            if problem is None and not isinstance(payload, dict):
+                problem = f"a {status} answer that isn't a JSON object"
+                payload = None
+            if problem is None:
+                message = payload.get("message")
+                if status == 200 and payload.get("status") == "ok":
+                    return payload["result"]
+                if status == 200 and payload.get("status") == "computing":
+                    retries = 0
+                    self._wait(
+                        deadline,
+                        poll_seconds,
+                        "the economy run was still computing after "
+                        f"{timeout_seconds:.0f}s",
+                    )
+                    continue
+                wait = _seconds(payload.get("retry_after_seconds"))
+                if status == 502 and wait is not None:
+                    if wait > max_failure_wait or failures >= max_failure_retries:
+                        raise PublicAPIError(
+                            f"the economy run failed: {message}"
+                            f" (a new run can start in {wait:.0f}s)",
+                            status,
+                            payload,
+                        )
+                    failures += 1
+                    self._wait(
+                        deadline,
+                        max(1.0, wait),
+                        "the economy run failed and the deadline "
+                        f"({timeout_seconds:.0f}s) came before a new run could "
+                        f"start: {message}",
+                        status,
+                        payload,
+                    )
+                    continue
+                if status not in RETRY_STATUSES:
+                    raise PublicAPIError(
+                        f"GET {path} gave {status}: {message}", status, payload
+                    )
+                problem = f"{status}: {message}"
+            retries += 1
+            if retries > max_retries:
+                raise PublicAPIError(
+                    f"the economy poll got no usable answer {retries} times in a row; "
+                    f"the last was {problem}",
+                    status,
+                    payload,
+                )
+            self._wait(
+                deadline,
+                min(RETRY_MAX_WAIT_SECONDS, RETRY_WAIT_SECONDS * 2 ** (retries - 1)),
+                f"gave up on the economy run after {timeout_seconds:.0f}s; "
+                f"the last poll got {problem}",
+                status,
+                payload,
+            )
+
+    def _wait(
+        self, deadline: float, seconds: float, message: str, status=None, body=None
+    ):
+        """Sleep before the next poll, never past the deadline; at the
+        deadline, raise with message."""
+        remaining = deadline - self.clock()
+        if remaining <= 0:
+            raise PublicAPIError(message, status, body)
+        self.sleep(min(seconds, remaining))
+
+    def create_simulation(self, country: str, region: str, policy_id: int) -> int:
+        payload = self._ok(
+            "POST",
+            f"/{_country(country)}/simulation",
+            body={
+                "population_id": region,
+                "population_type": "geography",
+                "policy_id": _int_id(policy_id, "policy_id"),
+            },
+        )
+        return int(payload["result"]["id"])
+
+    def create_report(
+        self, country: str, baseline_sim: int, reform_sim: int, year: int
+    ) -> int:
+        payload = self._ok(
+            "POST",
+            f"/{_country(country)}/report",
+            body={
+                "simulation_1_id": _int_id(baseline_sim, "simulation_1_id"),
+                "simulation_2_id": _int_id(reform_sim, "simulation_2_id"),
+                "year": str(int(year)),
+            },
+        )
+        return int(payload["result"]["id"])
+
+    def complete_report(self, country: str, report_id: int, output: dict) -> None:
+        """Store the result on the report, as App v3 does after its run."""
+        self._ok(
+            "PATCH",
+            f"/{_country(country)}/report",
+            body={
+                "id": _int_id(report_id, "report_id"),
+                "status": "complete",
+                "output": json.dumps(output),
+            },
+        )
+
+    def create_household(
+        self, country: str, situation: dict, label: str | None = None
+    ) -> int:
+        """Store a household's inputs, as App v3's household builder does;
+        returns its household ID."""
+        if not isinstance(situation, dict):
+            raise ValueError("the household situation must be a dict")
+        payload = self._ok(
+            "POST",
+            f"/{_country(country)}/household",
+            body={"data": situation, "label": label},
+        )
+        return int(payload["result"]["household_id"])
+
+    def household_under_policy(
+        self, country: str, household_id: int, policy_id: int
+    ) -> dict:
+        """A stored household computed under a stored policy: the situation
+        with every yearly variable filled in for the household's year.
+
+        The first calculation on a fresh API worker can take minutes (App v3
+        waits up to 4), hence the long timeout."""
+        path = (
+            f"/{_country(country)}/household/{_int_id(household_id, 'household_id')}"
+            f"/policy/{_int_id(policy_id, 'policy_id')}"
+        )
+        return self._ok("GET", path, timeout=HOUSEHOLD_TIMEOUT_SECONDS)["result"]
+
+    def metadata(self, country: str) -> dict:
+        """The country model's metadata: variable labels and units, and the
+        package version the API runs."""
+        return self._ok(
+            "GET", f"/{_country(country)}/metadata", timeout=HOUSEHOLD_TIMEOUT_SECONDS
+        )["result"]
+
+    # ---------- v2 ----------
+
+    def _as_owner(self, owner, method: str, path: str, *, params, body) -> dict:
+        """A request made as a saved report's owner. The owner never reaches
+        an error: it is scrubbed from the message, and the body is dropped."""
+        owner = _owner(owner)
+        try:
+            return self._ok(
+                method,
+                path,
+                params=params,
+                body=body,
+                headers={UNAUTHENTICATED_USER_HEADER: owner},
+            )
+        except PublicAPIError as error:
+            raise PublicAPIError(
+                str(error).replace(owner, "<owner>"), error.status
+            ) from None
+
+    @staticmethod
+    def _presentation(name, description, source_note) -> dict:
+        return {
+            key: value
+            for key, value in (
+                ("name", name),
+                ("description", description),
+                ("source_note", source_note),
+            )
+            if value
+        }
+
+    def save_user_report(
+        self,
+        country: str,
+        legacy_report_id: int,
+        *,
+        owner: str,
+        name: str | None = None,
+        description: str | None = None,
+        source_note: str | None = None,
+    ) -> str:
+        """Save the report for an unauthenticated owner; returns its UUID.
+
+        owner is the canonical UUID sent as PolicyEngine-Unauthenticated-User.
+        It is the only credential a signed-out owner has: API v1 accepts any
+        well-formed UUID there, so whoever sends it can rename, repoint or
+        delete the saved report, or sign in and keep it. Pass the bill's
+        private owner (score_via_api.report_owner), never one derived from
+        anything public. There is no default: a saved report whose owner
+        isn't kept could never be changed or deleted."""
+        country_id = _country(country)
+        body = {
+            "country_id": country_id,
+            "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
+            **self._presentation(name, description, source_note),
+        }
+        payload = self._as_owner(
+            owner,
+            "POST",
+            "/v2/user-reports",
+            params={"country_id": country_id},
+            body=body,
+        )
+        return str(uuid.UUID(payload["result"]["item"]["id"]))
+
+    def repoint_user_report(
+        self,
+        country: str,
+        report_uuid: str,
+        legacy_report_id: int,
+        *,
+        owner: str,
+        name: str | None = None,
+        description: str | None = None,
+        source_note: str | None = None,
+    ) -> str:
+        """Point a saved report at another v1 report, keeping its UUID and so
+        its link; returns the UUID. Only its owner can: a saved report that
+        is gone or has another owner answers 404, and a published one 409
+        (PublicAPIError.status)."""
+        country_id = _country(country)
+        report_uuid = str(uuid.UUID(str(report_uuid)))
+        body = {
+            "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
+            **self._presentation(name, description, source_note),
+        }
+        payload = self._as_owner(
+            owner,
+            "PATCH",
+            f"/v2/user-reports/{report_uuid}",
+            params={"country_id": country_id},
+            body=body,
+        )
+        return str(uuid.UUID(payload["result"]["item"]["id"]))
+
+    @staticmethod
+    def report_url(country: str, report_uuid: str) -> str:
+        return f"{APP_URL}/{_country(country)}/report/{uuid.UUID(report_uuid)}"
