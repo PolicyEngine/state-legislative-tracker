@@ -45,7 +45,9 @@ def test_picks_highest_priority_first_up_to_the_cap():
     "row, reason",
     [
         (bill(1, state="US"), "federal"),
-        (bill(1, session="2025_26"), "session before 2027"),
+        (bill(1, session="2025_26"), "session ended before 2027"),
+        (bill(1, state="NY", session="2025-2026"), "session ended before 2027"),
+        (bill(1, session=None), "session ended before 2027"),
         (bill(1, triage_version=None), "not scored by triage v2"),
         (bill(1, score=79, priority=90), "below the band"),
         (bill(1, auto_encode_status="pr_opened"), "already pr_opened"),
@@ -60,6 +62,20 @@ def test_picks_highest_priority_first_up_to_the_cap():
 )
 def test_reasons_a_bill_is_skipped(row, reason):
     assert sel.why_skipped(row, set(), set(), set(), NOW) == reason
+
+
+@pytest.mark.parametrize(
+    "state, session",
+    [
+        ("VA", "2027"),  # Virginia's 2026-2027 term: research IDs keep no suffix
+        ("NJ", "2026-2027 Regular Session"),
+        ("NJ", "222"),  # New Jersey's 222nd Legislature, 2026-2027
+        ("MT", "2027"),
+        ("GA", "2027_28"),
+    ],
+)
+def test_sessions_that_continue_into_2027_qualify(state, session):
+    assert sel.why_skipped(bill(1, state=state, session=session), set(), set(), set(), NOW) is None
 
 
 def test_a_failed_bill_is_retried_once_after_a_week():

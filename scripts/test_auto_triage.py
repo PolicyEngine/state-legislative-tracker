@@ -74,9 +74,11 @@ class Query:
         return self
 
     def gt(self, k, v):
+        self.db.__dict__.setdefault("server_filters", []).append(("gt", k, v))
         return self
 
     def is_(self, k, v):
+        self.db.__dict__.setdefault("server_filters", []).append(("is", k, v))
         return self
 
     def order(self, *a, **k):
@@ -216,6 +218,69 @@ def test_bill_reads_page_past_1000_rows(monkeypatch):
     many = [{"bill_id": i, "state": "GA", "bill_number": f"HB {i}", "title": "t"} for i in range(5)]
     db = FakeDB({"processed_bills": many, "research": []})
     assert [b["bill_id"] for b in auto_triage.fetch_unscored_bills(db)] == [0, 1, 2, 3, 4]
+
+
+def v1_bill(bill_id, state, session, score, number=None):
+    return {
+        "bill_id": bill_id,
+        "state": state,
+        "bill_number": number or f"HB {bill_id}",
+        "session_name": session,
+        "confidence_score": score,
+        "title": "Income tax",
+    }
+
+
+def test_rescore_v1_takes_state_bills_in_sessions_running_into_2027():
+    rows = [
+        v1_bill(1, "VA", "2027", 95, "SB 710"),  # 2026-2027 term
+        v1_bill(2, "NJ", "2026-2027 Regular Session", 85),
+        v1_bill(3, "MT", "2027", 88, "LC 4"),
+        v1_bill(4, "GA", "2025_26", 92),  # ended in 2026
+        v1_bill(5, "US", "119th Congress", 90),  # federal
+        v1_bill(6, "NY", "2025-2026", 88),
+        v1_bill(7, "MO", "2027", 70),
+        v1_bill(8, "VA", "2027", 82, "HB 979"),  # already analyzed
+    ]
+    research = [{"id": "va-hb979", "legiscan_bill_id": None}]
+    db = FakeDB({"processed_bills": rows, "research": research})
+    bills = auto_triage.fetch_v1_scored_bills(db)
+    assert [b["bill_id"] for b in bills] == [1, 3, 2, 7]  # highest v1 score first
+    # Only v1 scores: scored, no triage_version, not skipped.
+    assert ("gt", "confidence_score", 0) in db.server_filters
+    assert ("is", "triage_version", "null") in db.server_filters
+    assert ("is", "skipped_reason", "null") in db.server_filters
+    limited = auto_triage.fetch_v1_scored_bills(db, limit=2)
+    assert [b["bill_id"] for b in limited] == [1, 3]
+    nj = auto_triage.fetch_v1_scored_bills(db, state="NJ")
+    assert [b["bill_id"] for b in nj] == [2]
+
+
+def test_main_rescore_v1_scores_the_v1_bills(monkeypatch, tmp_path):
+    rows = [v1_bill(1, "VA", "2027", 95, "SB 710"), v1_bill(2, "GA", "2025_26", 92)]
+    db = FakeDB({"processed_bills": rows, "research": []})
+    scored = []
+
+    def triage(client, bill, index, text, others):
+        scored.append(bill["bill_id"])
+        return fake_result(bill)
+
+    monkeypatch.setattr(auto_triage, "create_client", lambda url, key: db)
+    monkeypatch.setattr(auto_triage, "Anthropic", lambda api_key: None)
+    monkeypatch.setattr(auto_triage, "parameter_index", lambda state: [])
+    monkeypatch.setattr(auto_triage, "triage_bill", triage)
+    for var in ("SUPABASE_URL", "SUPABASE_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(var, "x")
+    out = tmp_path / "p.json"
+    argv = ["auto_triage.py", "--rescore-v1", "--no-text", "--propose", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert auto_triage.main() == 0
+    assert scored == [1]
+    assert [p["bill"]["bill_id"] for p in json.loads(out.read_text())] == [1]
+
+
+def test_rescore_v1_is_documented():
+    assert "--rescore-v1" in (auto_triage.__doc__ or "")
 
 
 def stored_signals(**overrides):

@@ -3,9 +3,10 @@
 record what each run did.
 
 A bill qualifies when triage v2 put it in the encode-automatically band
-(triage_core.triage_band: modelability 80+), its session starts in
-AUTO_ENCODE_MIN_SESSION_YEAR or later (2027: the older sessions' backlog is
-not encoded automatically), it is a state bill (federal bills are too large
+(triage_core.triage_band: modelability 80+), its session runs into
+AUTO_ENCODE_MIN_SESSION_YEAR or later (2027: sessions that ended in 2026 are
+not encoded automatically, while Virginia's 2026-2027 term and New Jersey's
+2026-2027 session count, since they continue in 2027), it is a state bill (federal bills are too large
 for the runner), it has no research row, no open review PR, and it has not
 failed AUTO_ENCODE_MAX_ATTEMPTS times or within the last
 AUTO_ENCODE_RETRY_DAYS. A manual run on one named bill (--bill) skips the
@@ -35,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from bill_identity import is_encoded, research_id, session_start_year  # noqa: E402
+from bill_identity import is_encoded, research_id, session_end_year  # noqa: E402
 from triage_core import AUTO_ENCODE_MIN_MODELABILITY, current_priority, triage_band  # noqa: E402
 
 MIN_SESSION_YEAR = int(os.environ.get("AUTO_ENCODE_MIN_SESSION_YEAR", "2027"))
@@ -126,9 +127,9 @@ def why_skipped(bill, encoded_ids, encoded_rids, branches, now, strict=True) -> 
     if bill.get("state") == "US":
         return "federal"
     if strict:
-        year = session_start_year(bill.get("session_name"), bill["state"])
+        year = session_end_year(bill.get("session_name"), bill["state"])
         if year is None or year < MIN_SESSION_YEAR:
-            return f"session before {MIN_SESSION_YEAR}"
+            return f"session ended before {MIN_SESSION_YEAR}"
         if not bill.get("triage_version"):
             return "not scored by triage v2"
     if triage_band(bill["confidence_score"], bill.get("priority_score")) != "auto_encode":

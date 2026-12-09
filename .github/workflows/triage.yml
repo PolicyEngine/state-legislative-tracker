@@ -5,6 +5,11 @@ name: Triage Unscored Bills
 # on day 3, but this lets it run standalone, e.g. after a discovery run that
 # inserted new bills but whose triage step was skipped.
 #
+# With rescore_v1 checked, it instead scores with triage v2 the bills v1
+# scored whose sessions run into 2027 or later (auto_triage.py --rescore-v1):
+# the 2027 pre-files triaged before v2 merged, which the auto-encode queue
+# can't pick until they have v2 scores. Run it once.
+#
 # With backtest_sample set, it instead runs scripts/triage_backtest.py: it
 # re-scores the analyzed 2026 bills and a sample of the rest, writes nothing
 # to the database, and uploads the results as an artifact.
@@ -15,6 +20,11 @@ on:
         description: "Max bills to score (blank = all unscored)"
         required: false
         type: string
+      rescore_v1:
+        description: "Instead: rescore with triage v2 the 2027 bills triage v1 scored"
+        required: false
+        default: false
+        type: boolean
       backtest_sample:
         description: "Backtest instead: how many unanalyzed 2026 bills to sample (blank = no backtest)"
         required: false
@@ -30,6 +40,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       LIMIT: ${{ inputs.limit }}
       BACKTEST_SAMPLE: ${{ inputs.backtest_sample }}
+      RESCORE_V1: ${{ inputs.rescore_v1 && '--rescore-v1' || '' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -46,9 +57,9 @@ jobs:
           pip install supabase "anthropic>=1.9" pyyaml pypdf requests
           pip install --no-deps policyengine-us
 
-      - name: Triage unscored bills
+      - name: Triage unscored bills (or rescore v1 scores)
         if: env.BACKTEST_SAMPLE == ''
-        run: python scripts/auto_triage.py ${LIMIT:+--limit "$LIMIT"}
+        run: python scripts/auto_triage.py $RESCORE_V1 ${LIMIT:+--limit "$LIMIT"}
 
       - name: Backtest triage v2 against the 2026 bills
         if: env.BACKTEST_SAMPLE != ''

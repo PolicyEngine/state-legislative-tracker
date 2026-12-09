@@ -20,6 +20,7 @@ Usage:
     python scripts/auto_triage.py --state GA --propose proposals.json   # score, save nothing
     python scripts/auto_triage.py --apply proposals.json                # save approved scores
     python scripts/auto_triage.py --retriage-changed --limit 30          # rescore new text versions
+    python scripts/auto_triage.py --rescore-v1 --limit 50                # v2 scores for 2027 bills scored by v1
     python scripts/auto_triage.py --state GA --propose p.json --via claude-code  # score with your Claude Code login
 
 policyengine-us must be installed for the parameter list
@@ -35,6 +36,13 @@ texts (default RETRIAGE_MAX_FETCHES). A text that cannot be read (a PDF over
 the size cap, a page with no bill text, a site that refuses the request) is
 tried on RETRIAGE_FETCH_TRIES runs, then skipped until its link changes, so
 it does not hold a slot on every run.
+
+--rescore-v1 scores with triage v2 the bills triage v1 scored (no
+triage_version) whose sessions run into AUTO_ENCODE_MIN_SESSION_YEAR (2027)
+or later: the 2027 pre-files triaged before v2 merged on 4 December 2026.
+The auto-encode queue (select_for_encoding.py) only takes v2 scores, so
+until this runs those bills can't be picked. State bills only, highest v1
+score first; bills v1 skipped and bills already analyzed are left alone.
 """
 
 import os
@@ -46,7 +54,7 @@ from datetime import datetime, timezone
 from anthropic import Anthropic
 from supabase import create_client
 
-from bill_identity import is_encoded
+from bill_identity import is_encoded, session_end_year
 from triage_core import (
     AUTO_ENCODE_MIN_MODELABILITY,
     REVIEW_MIN_MODELABILITY,
@@ -173,6 +181,51 @@ def fetch_unscored_bills(supabase, limit=None, state=None):
     if limit:
         bills = bills[:limit]
     return bills
+
+
+# Sessions --rescore-v1 covers: the auto-encode queue's (select_for_encoding.py).
+RESCORE_MIN_SESSION_YEAR = int(os.environ.get("AUTO_ENCODE_MIN_SESSION_YEAR", "2027"))
+
+
+def fetch_v1_scored_bills(supabase, limit=None, state=None, min_year=None):
+    """Unanalyzed state bills triage v1 scored (no triage_version, not
+    skipped) whose sessions run into min_year or later, highest v1 score
+    first."""
+    min_year = min_year or RESCORE_MIN_SESSION_YEAR
+    encoded = (
+        supabase.table("research")
+        .select("id, legiscan_bill_id")
+        .eq("type", "bill")
+        .execute()
+    )
+    encoded_ids = {
+        r["legiscan_bill_id"] for r in encoded.data if r.get("legiscan_bill_id")
+    }
+    encoded_rids = {r["id"] for r in encoded.data}
+
+    rows = select_bills(
+        supabase,
+        lambda cols: supabase.table("processed_bills")
+        .select(cols)
+        .gt("confidence_score", 0)
+        .is_("triage_version", "null")
+        .is_("skipped_reason", "null")
+        .order("bill_id"),
+    )
+
+    def qualifies(b):
+        if b["state"] == "US" or (state and b["state"] != state):
+            return False
+        end = session_end_year(b.get("session_name"), b["state"])
+        if end is None or end < min_year:
+            return False
+        return not is_encoded(b, encoded_ids, encoded_rids)
+
+    bills = sorted(
+        (b for b in rows if qualifies(b)),
+        key=lambda b: (-(b.get("confidence_score") or 0), b["bill_id"]),
+    )
+    return bills[:limit] if limit else bills
 
 
 def retriage_candidates(rows, encoded_ids, encoded_rids, state=None):
@@ -499,6 +552,14 @@ def main():
         help="api (ANTHROPIC_API_KEY) or claude-code (the local Claude Code login, e.g. Claude Max)",
     )
     parser.add_argument(
+        "--rescore-v1",
+        action="store_true",
+        help=(
+            "Score with triage v2 the bills v1 scored whose sessions run into "
+            f"{RESCORE_MIN_SESSION_YEAR} or later; --limit caps how many"
+        ),
+    )
+    parser.add_argument(
         "--retriage-changed",
         action="store_true",
         help=(
@@ -553,6 +614,12 @@ def main():
             if not (args.dry_run or args.propose):
                 for bill in failed:
                     record_fetch_failure(supabase, bill)
+    elif args.rescore_v1:
+        bills = fetch_v1_scored_bills(supabase, limit=args.limit, state=state)
+        print(
+            f"Found {len(bills)} bills scored by triage v1 in sessions running into "
+            f"{RESCORE_MIN_SESSION_YEAR} or later"
+        )
     else:
         bills = fetch_unscored_bills(supabase, limit=args.limit, state=state)
         print(f"Found {len(bills)} unscored bills")

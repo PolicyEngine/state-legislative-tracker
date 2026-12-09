@@ -38,6 +38,14 @@ on:
         required: false
         default: false
         type: boolean
+      api:
+        description: "Public API to score through (staging always runs with no writes)"
+        required: false
+        default: production
+        type: choice
+        options:
+          - production
+          - staging
 
 concurrency:
   group: auto-encode
@@ -96,16 +104,23 @@ jobs:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       # API v1 client for scoring through the Public API (#246). Without
-      # them, /encode-bill scores with compute_impacts.py.
-      PUBLIC_API_CLIENT_ID: ${{ secrets.PUBLIC_API_CLIENT_ID }}
-      PUBLIC_API_CLIENT_SECRET: ${{ secrets.PUBLIC_API_CLIENT_SECRET }}
+      # them, /encode-bill scores with compute_impacts.py. A manual run can
+      # pick staging (the PUBLIC_API_STAGING_* secrets) to test the calls;
+      # its reports live on the staging API, so it never writes or opens a
+      # PR, and the report link in its uploaded PR body won't open on
+      # policyengine.org. Scheduled runs always use production.
+      PUBLIC_API_CLIENT_ID: ${{ inputs.api == 'staging' && secrets.PUBLIC_API_STAGING_CLIENT_ID || secrets.PUBLIC_API_CLIENT_ID }}
+      PUBLIC_API_CLIENT_SECRET: ${{ inputs.api == 'staging' && secrets.PUBLIC_API_STAGING_CLIENT_SECRET || secrets.PUBLIC_API_CLIENT_SECRET }}
+      PUBLIC_API_URL: ${{ inputs.api == 'staging' && 'https://staging-api.policyengine.org' || 'https://api.policyengine.org' }}
+      PUBLIC_API_AUTH0_DOMAIN: ${{ inputs.api == 'staging' && 'policyengine-api-staging.uk.auth0.com' || 'policyengine-api.uk.auth0.com' }}
+      PUBLIC_API_AUDIENCE: ${{ inputs.api == 'staging' && 'https://staging-api.policyengine.org/' || 'https://api.policyengine.org/' }}
       GH_TOKEN: ${{ github.token }}
       BILL_ID: ${{ matrix.bill.bill_id }}
       BILL_STATE: ${{ matrix.bill.state }}
       BILL_NUMBER: ${{ matrix.bill.bill_number }}
       RESEARCH_ID: ${{ matrix.bill.research_id }}
       MAX_USD: ${{ vars.AUTO_ENCODE_MAX_USD || '8' }}
-      NO_WRITES: ${{ github.event_name == 'workflow_dispatch' && inputs.no_writes && 'true' || 'false' }}
+      NO_WRITES: ${{ github.event_name == 'workflow_dispatch' && (inputs.no_writes || inputs.api == 'staging') && 'true' || 'false' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v6

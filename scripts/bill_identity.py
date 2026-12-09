@@ -203,6 +203,14 @@ def session_start_year(session_name, state=None):
     return min(years) if years else None
 
 
+def session_end_year(session_name, state=None):
+    """Last year of a session, or None when the label carries no year.
+    Virginia's "2027" session and New Jersey's 2026-2027 session both end in
+    2027, though they started in 2026."""
+    years = session_years(session_name, state)
+    return max(years) if years else None
+
+
 def research_id(state, bill_number, session_name=None):
     """Research ID a bill is encoded under.
 
