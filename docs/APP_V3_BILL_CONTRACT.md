@@ -11,7 +11,7 @@ From the 2027 sessions on, a bill analysis is scored and published through App v
 | Encoded and scored | `/encode-bill` (by hand, or headless above the triage bar) | `research`, `reform_impacts`, `validation_metadata` | `research.status = in_review` |
 | Approved | `publish-bill.yml` when the bill-review PR merges | `research` | `published`, `approved_at` set |
 
-App v3's feed shows `published` bill rows only (policyengine-app-v2#1658), so merging the review PR is what lists a bill. Until #1658 is live, the feed hides `in_review` rows instead. That has the same effect only because `/encode-bill` always writes `in_review`, so nothing should write a bill row with another unapproved status (`in_progress`, `planned`) before then.
+App v3's feed shows `published` bill rows only (policyengine-app-v2#1658), so merging the review PR is what lists a bill. A review PR from a fork does not publish on merge, because its workflow run gets no secrets; run `gh workflow run publish-bill.yml -f pr=N` to publish it. Until #1658 is live, the feed hides `in_review` rows instead. That has the same effect only because `/encode-bill` always writes `in_review`, so nothing should write a bill row with another unapproved status (`in_progress`, `planned`) before then.
 
 ## 2. Fields
 
@@ -21,7 +21,7 @@ App v3's feed shows `published` bill rows only (policyengine-app-v2#1658), so me
 | `introduced_date` | `processed_bills`, copied to `research` | importer; `/encode-bill` | overview; days from filing |
 | `bill_text_url` | `processed_bills`, copied to `research` | importer; `/encode-bill` | overview: "Bill text" link (falls back to `research.url`) |
 | `session_name`, `session_year` | `research` (`session_name` also on `processed_bills`) | `/encode-bill` | session tabs (2027 default, earlier years as an archive). `session_name` is the OpenStates session identifier, as on `processed_bills` (for example `2027_28`), not a display name, so the overview reads "2027 session" from `session_year` (policyengine-app-v2#1646) |
-| `session_start_date`, `session_end_date`, `session_classification` | `processed_bills` | importer | planned: session filter and special sessions. App v3 does not read these yet; its fixed `processed_bills` list (below) leaves them out |
+| `session_start_date`, `session_end_date`, `session_classification` | `processed_bills` | importer | planned: session filter and special sessions. App v3 does not read these yet; the fixed `processed_bills` list in policyengine-app-v2#1658 (`bill_id,state,bill_number,status,legiscan_url,last_action_date`) leaves them out |
 | `description` | `research` | `/encode-bill` | overview: what the bill does, neutral wording |
 | `app_report_id`, `app_report_url` | `research` | `/encode-bill` after scoring through the Public API | opens the saved report, so readers see the reviewed numbers |
 | `review_pr_url`, `approved_at` | `research` | `publish-bill.yml` | provenance; days from filing to approval |
@@ -56,7 +56,7 @@ Migrations: `009_add_bill_intake_metadata.sql` (importer columns) first, then `0
 - `tier`: `official` (state fiscal or revenue office, JCT, CBO), `think_tank`, or `approximation` (our own derivation from administrative data).
 - `kind`: `fiscal_note`, `revenue_estimate`, `third_party`, or `scorecard` (our nearest scored bill, with its own ratio).
 - `ratio` is `pe_estimate / estimate`, rounded to four places; in the example, −697,798,094 / −680,000,000 = 1.0262.
-- `band`, from |ratio − 1|: `under_10` (below 0.10), `10_to_25` (0.10 up to 0.25), `25_to_50` (0.25 up to 0.50), `over_50` (0.50 and above). An exact edge goes to the wider band on both sides of 1: ratios of 0.9 and 1.1 are both `10_to_25`. `band_of` rounds |ratio − 1| to four places before it compares, so floating-point error does not move a ratio of 0.9 into `under_10`. These are the thresholds the bill-review PRs already use; `band_of` in `scripts/compare_estimates.py` (tracker #246) applies them.
+- `band`, from |ratio − 1|: `under_10` (below 0.10), `10_to_25` (0.10 up to 0.25), `25_to_50` (0.25 up to 0.50), `over_50` (0.50 and above). An exact edge goes to the wider band on both sides of 1: ratios of 0.9 and 1.1 are both `10_to_25`. These are the thresholds the bill-review PRs already use. Planned (#246): `band_of` in `scripts/compare_estimates.py` applies them, and rounds |ratio − 1| to four places before it compares, so floating-point error does not move a ratio of 0.9 into `under_10`.
 - Every estimate found is recorded, including ones the analysis does not match, following the comparables process (policyengine-scorecard `docs/COMPARABLES.md`).
 
 `validation_metadata.calibration_check` is the result of `lookup()` in `scripts/readiness_lookup.py` (tracker #242) for the bill's state and reform: the same object the script writes as JSON. Its shape is defined there, with the script's tests as examples.

@@ -5,7 +5,7 @@
 -- research: one row per bill analysis. App v3 reads research with select=*,
 -- so these reach its bill feed without a code change there.
 ALTER TABLE research
-    ADD COLUMN IF NOT EXISTS session_name TEXT,              -- the bill's session label, as in processed_bills
+    ADD COLUMN IF NOT EXISTS session_name TEXT,              -- OpenStates session identifier, as in processed_bills
     ADD COLUMN IF NOT EXISTS session_year INTEGER,           -- first calendar year of the session (2027 for 2027-2028)
     ADD COLUMN IF NOT EXISTS sponsors JSONB,                 -- copied from processed_bills at encoding
     ADD COLUMN IF NOT EXISTS introduced_date DATE,           -- copied from processed_bills at encoding
