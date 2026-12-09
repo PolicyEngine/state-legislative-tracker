@@ -13,6 +13,22 @@ sys.path.insert(0, str(Path(__file__).parent))
 import fetch_document as fd  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def allow_tmp_out_dir(tmp_path, monkeypatch):
+    # The CLI saves only under encode-out/; the tests save under tmp_path.
+    monkeypatch.setattr(fd, "ALLOWED_ROOT", str(tmp_path))
+
+
+@pytest.mark.parametrize("out_dir", ["scripts", "encode-out/../scripts", "/tmp/elsewhere"])
+def test_the_cli_saves_only_inside_encode_out(out_dir, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(fd, "ALLOWED_ROOT", "encode-out")
+    calls = []
+    code = fd.main(["https://x.org/a.pdf", "--out-dir", out_dir], get=fake_get(Response(b"x"), calls))
+    assert code == 2 and calls == []
+    assert fd.inside_allowed_root("encode-out/docs") and fd.inside_allowed_root("encode-out")
+
+
 def tiny_pdf(text: str) -> bytes:
     """A one-page PDF that shows text, with a correct xref table."""
     stream = f"BT /F1 12 Tf 72 712 Td ({text}) Tj ET".encode()

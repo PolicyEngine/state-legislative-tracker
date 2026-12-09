@@ -8,6 +8,10 @@ text to a .txt file next to it. It prints the paths it saved.
 
 Usage:
     python scripts/fetch_document.py URL [--name NAME] [--out-dir encode-out/docs]
+
+--out-dir must be inside encode-out/: the model may run this script, and a
+file it could save elsewhere (scripts/numpy.py, say) would run the next time
+compute_impacts.py starts.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 DEFAULT_OUT_DIR = "encode-out/docs"
+ALLOWED_ROOT = "encode-out"
 MAX_BYTES = 25 * 1024 * 1024
 TIMEOUT = (10, 60)  # seconds to connect, seconds between bytes
 CHUNK = 64 * 1024
@@ -112,12 +117,23 @@ def fetch(url, name=None, out_dir=DEFAULT_OUT_DIR, get=None, max_bytes=MAX_BYTES
     return saved
 
 
+def inside_allowed_root(out_dir, root=None) -> bool:
+    """Whether out_dir is root (ALLOWED_ROOT by default) or under it, after
+    resolving .. and links."""
+    base = Path(root or ALLOWED_ROOT).resolve()
+    target = Path(out_dir).resolve()
+    return target == base or base in target.parents
+
+
 def main(argv=None, get=None) -> int:
     parser = argparse.ArgumentParser(description="Download a document for /encode-bill --ci")
     parser.add_argument("url")
     parser.add_argument("--name", help="File name to save as (no directories)")
     parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR)
     args = parser.parse_args(argv)
+    if not inside_allowed_root(args.out_dir):
+        print(f"Error: --out-dir must be inside {ALLOWED_ROOT}/", file=sys.stderr)
+        return 2
     try:
         saved = fetch(args.url, args.name, args.out_dir, get=get)
     except FetchError as e:

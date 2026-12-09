@@ -72,7 +72,20 @@ def test_bash_is_narrowed_to_two_scripts():
     for rule in bash:
         inner = re.fullmatch(r"Bash\((.+):\*\)", rule)
         assert inner and inner.group(1) in ALLOWED_BASH, rule
-    assert set(tools) - set(bash) <= {"Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task"}
+    assert set(tools) - set(bash) <= {
+        "Read", "Edit(encode-out/**)", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task"
+    }
+
+
+def test_the_model_writes_only_inside_encode_out():
+    # A bare Write or Edit (or acceptEdits, which accepts any edit in the
+    # repository) would let the model change the scripts Bash may run.
+    tools = allowed_tools()
+    assert "Write" not in tools and "Edit" not in tools
+    assert [t for t in tools if t.startswith(("Write", "Edit"))] == ["Edit(encode-out/**)"]
+    run = step("encode", step_id="encode")["run"]
+    assert "acceptEdits" not in run and "bypassPermissions" not in run
+    assert "--permission-mode default" in run
 
 
 def test_claude_code_is_pinned():
