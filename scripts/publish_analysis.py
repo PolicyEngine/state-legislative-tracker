@@ -15,7 +15,14 @@ Artifact shape:
 
 Usage:
     export SUPABASE_URL=... SUPABASE_KEY=...
-    python scripts/publish_analysis.py analyses/us-hr904.json [--dry-run]
+    python scripts/publish_analysis.py analyses/us-hr904.json [--dry-run] [--allow-dataset-change]
+
+A stored score keeps the dataset it was computed on (the 2026 scores stay on
+the 2026 files). The upload therefore refuses to replace a reform_impacts row
+whose stored dataset differs from the artifact's, unless
+--allow-dataset-change says the change is intended. publish-reform.yml passes
+it when its state_dataset input is set; publish-analysis.yml when its
+allow_dataset_change input is.
 """
 
 import argparse
@@ -23,13 +30,39 @@ import json
 import os
 import sys
 
-from supabase import create_client
+# Datasets whose stored version records only the installed data package, not
+# a pinned build. A rescore on one of these compares by name alone.
+UNPINNED_DATASETS = {"policyengine-us-data", "populace-us"}
+
+
+def dataset_change(stored: dict | None, impacts: dict) -> str | None:
+    """How replacing the stored row would move its score to another dataset,
+    or None when it would not (no stored score, or the same dataset)."""
+    if not stored or not stored.get("computed"):
+        return None
+    old_name, old_version = stored.get("dataset_name"), stored.get("dataset_version")
+    new_name, new_version = impacts.get("dataset_name"), impacts.get("dataset_version")
+    if old_name == new_name and (old_name in UNPINNED_DATASETS or old_version == new_version):
+        return None
+
+    def describe(name, version):
+        return " ".join(str(v) for v in (name, version) if v) or "no recorded dataset"
+
+    return (
+        f"its stored score is on {describe(old_name, old_version)}, "
+        f"and this artifact is on {describe(new_name, new_version)}"
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description="Upload an analysis artifact to Supabase")
     parser.add_argument("artifact", help="Path to the analysis JSON")
     parser.add_argument("--dry-run", action="store_true", help="Validate and print without writing")
+    parser.add_argument(
+        "--allow-dataset-change",
+        action="store_true",
+        help="Replace a stored score even when it was computed on another dataset",
+    )
     args = parser.parse_args()
 
     with open(args.artifact) as f:
@@ -52,8 +85,9 @@ def main():
     print(f"Artifact: {args.artifact}")
     print(f"Reform:   {impacts['id']}")
     print(f"Research row: {'yes' if research else 'no'}")
+    print(f"Dataset:  {impacts.get('dataset_name')} {impacts.get('dataset_version') or ''}".rstrip())
     if args.dry_run:
-        print("Dry run — nothing written.")
+        print("Dry run — nothing written (the stored-dataset check runs at upload).")
         return 0
 
     url = os.environ.get("SUPABASE_URL")
@@ -61,7 +95,29 @@ def main():
     if not url or not key:
         print("Error: SUPABASE_URL and SUPABASE_KEY required")
         return 1
+    from supabase import create_client
+
     supabase = create_client(url, key)
+
+    stored = (
+        supabase.table("reform_impacts")
+        .select("computed,dataset_name,dataset_version")
+        .eq("id", impacts["id"])
+        .execute()
+        .data
+    )
+    change = dataset_change(stored[0] if stored else None, impacts)
+    if change and not args.allow_dataset_change:
+        print(
+            f"Error: not replacing reform_impacts row {impacts['id']}: {change}. "
+            "A stored score keeps the dataset it was computed on. To rescore it on "
+            "purpose, rerun publish-reform with its state_dataset input set (or "
+            "publish-analysis with allow_dataset_change), which passes "
+            "--allow-dataset-change."
+        )
+        return 1
+    if change:
+        print(f"Replacing a stored score on another dataset, as asked: {change}")
 
     if research:
         supabase.table("research").upsert(research).execute()

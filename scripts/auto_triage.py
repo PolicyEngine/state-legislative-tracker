@@ -34,8 +34,10 @@ version is found. A text that changes at the same link is not. The link is
 compared before any text is fetched, and one run fetches at most --limit
 texts (default RETRIAGE_MAX_FETCHES). A text that cannot be read (a PDF over
 the size cap, a page with no bill text, a site that refuses the request) is
-tried on RETRIAGE_FETCH_TRIES runs, then skipped until its link changes, so
-it does not hold a slot on every run.
+tried on RETRIAGE_FETCH_TRIES runs, then once every RETRIAGE_RETRY_DAYS days
+until it is read or its link changes, so it does not hold a slot on every
+run but a site that was down for a few days is read in the end. Each run
+prints how many bills wait on such a retry.
 
 --rescore-v1 scores with triage v2 the bills triage v1 scored (no
 triage_version) whose sessions run into AUTO_ENCODE_MIN_SESSION_YEAR (2027)
@@ -50,7 +52,7 @@ import sys
 import json
 import argparse
 import subprocess
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from anthropic import Anthropic
 from supabase import create_client
 
@@ -95,6 +97,10 @@ RETRIAGE_MAX_FETCHES = 30
 # Runs that try a new link whose text cannot be read before it is skipped
 # (priority_signals.text_fetch_failed); a later link is tried again.
 RETRIAGE_FETCH_TRIES = 2
+# Days a skipped link waits after its last failed try before one more try
+# (the daily run would otherwise skip it for good after a two-day outage).
+# A try that fails again starts the wait over.
+RETRIAGE_RETRY_DAYS = 7
 
 PAGE = 1000  # Supabase returns at most 1,000 rows per request
 
@@ -228,13 +234,16 @@ def fetch_v1_scored_bills(supabase, limit=None, state=None, min_year=None):
     return bills[:limit] if limit else bills
 
 
-def retriage_candidates(rows, encoded_ids, encoded_rids, state=None):
-    """Scored, unencoded bills whose bill_text_url differs from the link
-    they were scored on (priority_signals.text_url), highest priority first.
-    Bills scored before the link was recorded (v1 scores) have no text_url
-    and are left alone, and so is a link whose text could not be read on
-    RETRIAGE_FETCH_TRIES runs."""
-    out = []
+def retriage_candidates(rows, encoded_ids, encoded_rids, state=None, today=None):
+    """(candidates, waiting). candidates: scored, unencoded bills whose
+    bill_text_url differs from the link they were scored on
+    (priority_signals.text_url), highest priority first. Bills scored before
+    the link was recorded (v1 scores) have no text_url and are left alone.
+    waiting: how many bills are left out because the text at their link
+    could not be read on RETRIAGE_FETCH_TRIES runs and the last try was less
+    than RETRIAGE_RETRY_DAYS days ago (waiting_on_failed_read)."""
+    today = today or today_utc()
+    out, waiting = [], 0
     for bill in rows:
         if state and bill["state"] != state:
             continue
@@ -242,14 +251,20 @@ def retriage_candidates(rows, encoded_ids, encoded_rids, state=None):
         url = bill.get("bill_text_url")
         if "text_url" not in signals or not url or url == signals["text_url"]:
             continue
-        if fetch_tries(signals, url) >= RETRIAGE_FETCH_TRIES:
-            continue
         if is_encoded(bill, encoded_ids, encoded_rids):
             continue
+        if waiting_on_failed_read(signals, url, today):
+            waiting += 1
+            continue
         out.append(bill)
-    return sorted(
+    ordered = sorted(
         out, key=lambda b: (-(b.get("priority_score") or 0), -(b.get("confidence_score") or 0))
     )
+    return ordered, waiting
+
+
+def today_utc() -> date:
+    return datetime.now(timezone.utc).date()
 
 
 def fetch_tries(signals: dict, url: str) -> int:
@@ -258,6 +273,29 @@ def fetch_tries(signals: dict, url: str) -> int:
     if isinstance(failed, dict) and failed.get("url") == url:
         return int(failed.get("tries") or 0)
     return 0
+
+
+def last_failed_try(signals: dict) -> date | None:
+    """The date of the last failed read (text_fetch_failed.last_try), or
+    None when there is none or it is not a date."""
+    failed = signals.get("text_fetch_failed")
+    if not isinstance(failed, dict):
+        return None
+    try:
+        return date.fromisoformat(str(failed.get("last_try"))[:10])
+    except ValueError:
+        return None
+
+
+def waiting_on_failed_read(signals: dict, url: str, today: date) -> bool:
+    """True while the text at url, unread on RETRIAGE_FETCH_TRIES runs or
+    more, waits RETRIAGE_RETRY_DAYS days from its last failed try. A record
+    with no date, written before the date was stored, does not wait: the
+    link is tried once more, and a failure then records the date."""
+    if fetch_tries(signals, url) < RETRIAGE_FETCH_TRIES:
+        return False
+    last = last_failed_try(signals)
+    return last is not None and today < last + timedelta(days=RETRIAGE_RETRY_DAYS)
 
 
 def fetch_changed_bills(supabase, max_fetches=RETRIAGE_MAX_FETCHES, state=None, session=None):
@@ -277,7 +315,13 @@ def fetch_changed_bills(supabase, max_fetches=RETRIAGE_MAX_FETCHES, state=None, 
     encoded = supabase.table("research").select("id, legiscan_bill_id").eq("type", "bill").execute()
     encoded_ids = {r["legiscan_bill_id"] for r in encoded.data if r.get("legiscan_bill_id")}
     encoded_rids = {r["id"] for r in encoded.data}
-    candidates = retriage_candidates(rows, encoded_ids, encoded_rids, state)
+    candidates, waiting = retriage_candidates(rows, encoded_ids, encoded_rids, state)
+    if waiting:
+        print(
+            f"{waiting} bills with a new text link are skipped: the text could not be "
+            f"read on {RETRIAGE_FETCH_TRIES} runs, and each is tried again "
+            f"{RETRIAGE_RETRY_DAYS} days after its last try"
+        )
     if len(candidates) > max_fetches:
         print(f"{len(candidates)} bills have a new text link; reading the first {max_fetches}")
     changed, moved, failed = [], [], []
@@ -307,15 +351,20 @@ def record_text_url(supabase, bill):
     _save_signals(supabase, bill, signals)
 
 
-def record_fetch_failure(supabase, bill):
-    """Count a failed read of the bill's current link in
+def record_fetch_failure(supabase, bill, today=None):
+    """Count a failed read of the bill's current link, with its date, in
     priority_signals.text_fetch_failed. text_url still names the link the
     score was made on; after RETRIAGE_FETCH_TRIES failures the bill leaves
-    the re-triage list until its link changes."""
+    the re-triage list until its link changes or RETRIAGE_RETRY_DAYS days
+    pass, and each failed retry starts the wait over."""
     signals = stored_signals(bill)
     url = bill["bill_text_url"]
-    tries = fetch_tries(signals, url) + 1
-    _save_signals(supabase, bill, {**signals, "text_fetch_failed": {"url": url, "tries": tries}})
+    failed = {
+        "url": url,
+        "tries": fetch_tries(signals, url) + 1,
+        "last_try": (today or today_utc()).isoformat(),
+    }
+    _save_signals(supabase, bill, {**signals, "text_fetch_failed": failed})
 
 
 def score_bills(
@@ -609,7 +658,8 @@ def main():
         if failed:
             print(
                 f"{len(failed)} new texts could not be read; each link is tried on "
-                f"{RETRIAGE_FETCH_TRIES} runs, then skipped until it changes"
+                f"{RETRIAGE_FETCH_TRIES} runs, then every {RETRIAGE_RETRY_DAYS} days "
+                "until it is read or changes"
             )
             if not (args.dry_run or args.propose):
                 for bill in failed:

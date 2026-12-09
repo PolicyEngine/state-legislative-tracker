@@ -24,7 +24,9 @@ from bill_identity import (  # noqa: E402
     same_session,
     session_end_year,
     session_start_year,
+    session_suffix,
     session_years,
+    special_session,
 )
 from congress_monitor import current_congress  # noqa: E402
 
@@ -80,6 +82,14 @@ def test_normalize_bill_number(raw, expected):
         ("892", "TX", {2025, 2026}),
         ("901", "TX", {2027, 2028}),
         ("890", "TX", set()),
+        # Special sessions: Mississippi and West Virginia put the session
+        # number between the year and E or S
+        ("20271E", "MS", {2027}),
+        ("20272S", "WV", {2027}),
+        # Bills never carry over into a special session, so a special session
+        # keeps its own year in a state whose regular term spans two
+        ("2027S1", "VA", {2027}),
+        ("2028S1", "WI", {2028}),
         # An ordinal far from the state's anchor is not a legislature
         ("891", "MI", set()),
         ("3", "NJ", set()),
@@ -134,6 +144,32 @@ def test_session_start_and_end_years(label, state, start, end):
         ("TX", "891", "892", False),
         ("TX", "891", "891", True),
         ("TX", "901", "90", False),
+        # Two special sessions match only with the same marker
+        ("UT", "2027S1", "2027S2", False),
+        ("UT", "2027S1", "2027 First Special Session", True),
+        ("NM", "2027S", "2027S2", False),
+        ("WI", "2027S1", "2028S1", False),
+        # OpenStates special-session identifiers that don't say "special"
+        ("KY", "2027SS", "2027RS", False),
+        ("GA", "2027_ss", "2027_28", False),
+        ("MS", "20271E", "2027", False),
+        ("WV", "20271S", "2027", False),
+        ("NC", "2027E1", "2027", False),
+        # Before 2027 research IDs carry no session, so labels only the wider
+        # rule finds, and specials told apart only by marker, still compare
+        # as the same session (the bill drops as a duplicate, as before)
+        ("KY", "2026SS", "2026RS", True),
+        ("GA", "2026_ss", "2025_26", True),
+        ("MS", "20261E", "2026", True),
+        ("WV", "20262S", "2026", True),
+        ("NC", "2025E1", "2025", True),
+        ("NM", "2025S", "2025", True),
+        ("ID", "2026spcl", "2026", True),
+        ("IN", "2026ss1", "2026", True),
+        ("UT", "2026S1", "2026S2", True),
+        # ...while the forms the earlier rule found still stay apart
+        ("KY", "2026S1", "2026RS", False),
+        ("KY", "2026 Special Session", "2026RS", False),
         # Labels with no years compare as text; empty labels never match
         ("XX", "Session A", "session a", True),
         ("XX", "Session A", "Session B", False),
@@ -142,6 +178,77 @@ def test_session_start_and_end_years(label, state, start, end):
 )
 def test_same_session(state, a, b, same):
     assert same_session(state, a, b) is same
+
+
+# The same table is in src/lib/researchId.test.js ("specialSession").
+@pytest.mark.parametrize(
+    "label, state, marker",
+    [
+        ("2027S1", "KY", "s1"),
+        ("2027s2", "AL", "s2"),
+        ("901", "TX", "s1"),
+        ("902", "TX", "s2"),
+        ("2027 First Special Session", "TX", "s1"),
+        ("2027 Second Special Session", "TX", "s2"),
+        ("2027 1st Special Session", "LA", "s1"),
+        ("2027, 2nd Extraordinary Session", "MO", "s2"),
+        ("90th Legislature 1st Called Session", "TX", "s1"),
+        ("58th-1st-special", "AZ", "s1"),
+        ("20272028 Special Session 1", "CA", "s1"),
+        ("2027-2028 Special Session #2", "PA", "s2"),
+        ("2027Special37", "NV", "s37"),
+        ("115S1", "TN", "s1"),
+        ("70S1", "ND", "s1"),
+        ("2027ss1", "IN", "s1"),
+        ("2027SS2", "OK", "s2"),
+        ("20271E", "MS", "s1"),
+        ("20272S", "WV", "s2"),
+        ("2027E1", "NC", "s1"),
+        # A special session whose label gives no number
+        ("2027 Special Session", "OR", "s"),
+        ("2027SS", "KY", "s"),
+        ("2027_ss", "GA", "s"),
+        ("2027S", "NM", "s"),
+        ("2027s", "SD", "s"),
+        ("2027spcl", "ID", "s"),
+        # Regular sessions
+        ("90", "TX", None),
+        ("2027RS", "KY", None),
+        ("2027rs", "AL", None),
+        ("2027", "VA", None),
+        ("2027_28", "GA", None),
+        ("2027 Regular Session", "OR", None),
+        ("58th-1st-regular", "AZ", None),
+        ("20272028", "CA", None),
+        ("104th Legislature", "MI", None),
+        # Colorado's "B" and Florida's lettered sessions put the letter in
+        # the bill number instead ("HB27B-1001", "HB 1A")
+        ("2027A", "CO", None),
+        ("891", "MI", None),
+        ("", "GA", None),
+        (None, "GA", None),
+    ],
+)
+def test_special_session(label, state, marker):
+    assert special_session(label, state) == marker
+
+
+@pytest.mark.parametrize(
+    "label, state, suffix",
+    [
+        ("2027RS", "KY", "2027"),
+        ("2027S1", "KY", "2027s1"),
+        ("901", "TX", "2027s1"),
+        ("2027SS", "KY", "2027s"),
+        ("2027S1", "VA", "2027s1"),
+        ("2027", "VA", None),
+        ("2026S1", "AR", None),
+        ("891", "TX", None),
+        (None, "GA", None),
+    ],
+)
+def test_session_suffix(label, state, suffix):
+    assert session_suffix(label, state) == suffix
 
 
 @pytest.mark.parametrize(
@@ -156,12 +263,50 @@ def test_same_session(state, a, b, same):
         ("MI", "HB 4001", "104th Legislature", "mi-hb4001-2027"),
         ("NJ", "A 1185", "222", "nj-a1185"),
         ("TX", "HB 1", "891", "tx-hb1"),
-        ("TX", "HB 1", "901", "tx-hb1-2027"),
+        ("TX", "HB 1", "90", "tx-hb1-2027"),
         ("GA", "HB 1", None, "ga-hb1"),
+        # Special sessions from 2027 on carry their marker
+        ("KY", "HB 1", "2027S1", "ky-hb1-2027s1"),
+        ("KY", "HB 1", "2027s2", "ky-hb1-2027s2"),
+        ("TX", "HB 1", "901", "tx-hb1-2027s1"),
+        ("TX", "HB 1", "902", "tx-hb1-2027s2"),
+        ("TX", "HB 1", "2027 First Special Session", "tx-hb1-2027s1"),
+        ("LA", "HB 1", "2027 1st Extraordinary Session", "la-hb1-2027s1"),
+        ("KY", "HB 1", "2027SS", "ky-hb1-2027s"),
+        ("MS", "HB 1", "20271E", "ms-hb1-2027s1"),
+        ("VA", "HB 1", "2027S1", "va-hb1-2027s1"),
+        ("TN", "HB 1", "115S1", "tn-hb1-2027s1"),
+        # Earlier special sessions keep their IDs
+        ("AR", "HB 1001", "2026S1", "ar-hb1001"),
+        ("TX", "HB 1", "892", "tx-hb1"),
     ],
 )
 def test_research_id(state, number, session, rid):
     assert research_id(state, number, session) == rid
+
+
+@pytest.mark.parametrize(
+    "state, regular, special, regular_rid, special_rid",
+    [
+        ("KY", "2027RS", "2027S1", "ky-hb1-2027", "ky-hb1-2027s1"),
+        ("TX", "90", "901", "tx-hb1-2027", "tx-hb1-2027s1"),
+        ("TX", "90", "2027 First Special Session", "tx-hb1-2027", "tx-hb1-2027s1"),
+        ("KY", "2027RS", "2027SS", "ky-hb1-2027", "ky-hb1-2027s"),
+    ],
+)
+def test_regular_and_special_session_research_stay_apart(
+    state, regular, special, regular_rid, special_rid
+):
+    regular_bill = {"bill_id": 1, "state": state, "bill_number": "HB 1",
+                    "session_name": regular}
+    special_bill = {"bill_id": 2, "state": state, "bill_number": "HB 1",
+                    "session_name": special}
+    # The regular session's research does not cover the special-session bill
+    assert is_encoded(regular_bill, set(), {regular_rid})
+    assert not is_encoded(special_bill, set(), {regular_rid})
+    # ...and the special session's research does not cover the regular bill
+    assert is_encoded(special_bill, set(), {special_rid})
+    assert not is_encoded(regular_bill, set(), {special_rid})
 
 
 def test_a_2026_research_row_does_not_cover_the_2027_bill():
@@ -209,6 +354,38 @@ def test_processed_bills_admits_a_reused_number_from_a_new_session():
     # A Virginia bill continued into 2027 is the bill already stored
     assert processed.contains({"bill_id": 5, "state": "VA",
                                "bill_number": "SB 268", "session_name": "2027"})
+
+
+def test_processed_bills_keeps_special_sessions_apart():
+    processed = ProcessedBills([
+        {"bill_id": 1, "state": "UT", "bill_number": "HB 1",
+         "session_name": "2027S1"},
+    ])
+    assert not processed.contains({"bill_id": 2, "state": "UT",
+                                   "bill_number": "HB 1", "session_name": "2027S2"})
+    assert not processed.contains({"bill_id": 3, "state": "UT",
+                                   "bill_number": "HB 1", "session_name": "2027"})
+    # The same special session under its long label
+    assert processed.contains({"bill_id": 4, "state": "UT", "bill_number": "HB 1",
+                               "session_name": "2027 First Special Session"})
+
+
+def test_processed_bills_drops_a_special_session_bill_before_2027_as_before():
+    # Before 2027 the special-session bill would take the regular bill's
+    # research ID ("ky-hb1"), so it still drops as a duplicate of HB 1
+    processed = ProcessedBills([
+        {"bill_id": 1, "state": "KY", "bill_number": "HB 1",
+         "session_name": "2026RS"},
+    ])
+    assert processed.contains({"bill_id": 2, "state": "KY",
+                               "bill_number": "HB 1", "session_name": "2026SS"})
+    assert research_id("KY", "HB 1", "2026SS") == "ky-hb1"
+    # From 2027 it is a bill of its own, with its own research ID
+    processed.add({"bill_id": 3, "state": "KY", "bill_number": "HB 1",
+                   "session_name": "2027RS"})
+    assert not processed.contains({"bill_id": 4, "state": "KY",
+                                   "bill_number": "HB 1", "session_name": "2027SS"})
+    assert research_id("KY", "HB 1", "2027SS") == "ky-hb1-2027s"
 
 
 @pytest.mark.parametrize(

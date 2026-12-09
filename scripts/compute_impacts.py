@@ -101,7 +101,8 @@ def get_supabase_client():
 def load_reforms_from_db(supabase, reform_id=None):
     """Load reform configs from database."""
     query = supabase.table("research").select(
-        "id, state, title, description, url, reform_impacts(reform_params, computed)"
+        "id, state, title, description, url, "
+        "reform_impacts(reform_params, computed, dataset_name, dataset_version)"
     ).in_("type", ["bill", "blog"])
 
     if reform_id:
@@ -130,6 +131,11 @@ def load_reforms_from_db(supabase, reform_id=None):
             "description": r.get("description", ""),
             "bill_url": r.get("url"),
             "computed": impact_data.get("computed", False),
+            # Both, so a stored score on a pinned build (an ACS local-area
+            # build) stays on that build after a later one becomes the
+            # default (stored_state_dataset_source matches on the version).
+            "dataset_name": impact_data.get("dataset_name"),
+            "dataset_version": impact_data.get("dataset_version"),
         })
 
     return reforms
@@ -146,19 +152,56 @@ def load_reforms_from_db(supabase, reform_id=None):
 STATE_DATASETS = {
     # The archived policyengine-us-data files, built from 119th Congress block
     # assignments (make_block_cd_distributions.py:
-    # fetch_block_to_district_map(119)). Pinned to the repo's head on
-    # 2026-11-24 (last commit 2026-05-31), so every run reads the same files.
+    # fetch_block_to_district_map(119)). Pinned to the Hugging Face repo's
+    # head commit (2026-05-31), so every run reads the same files. (The pin
+    # set on 2026-11-24, 21280dca, was not a commit of this repo, so every
+    # download failed.)
     "us-data-cd119": {
         "dataset_name": "policyengine-us-data",
         "repo_id": "policyengine/policyengine-us-data",
         "filename": "states/{state}.h5",
-        "revision": "21280dca5995e978d706740a8a4b9b7860cfd7b6",
+        "revision": "6c57bd6043d7ead3ea3e9bcc51ac509732a67cfe",
         "district_congress": 119,
+    },
+    # The Microcosm ACS local-area release that policyengine.py 6.20.x runs
+    # state regions on, so App v3's state reports and these scores share a
+    # dataset. Its 119th Congress districts come from the 2020 PUMA ladder
+    # (microcosm us_puma_ladder_2020 -> cd_119). The national file needs
+    # about 100 GB of memory to load, so this reads the per-state slices
+    # child-poverty-impact-dashboard cut from it
+    # (scripts/build_populace_state_slices.py): each state's households and
+    # everyone in them, weights unchanged. They live on a Modal Volume;
+    # every fetched slice must match its SHA-256 in the pinned manifest.
+    "acs-local-766b7c7": {
+        "dataset_name": "microcosm-us-2024-local",
+        "dataset_version": "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z",
+        "modal_volume": "cpid-populace-slices",
+        "filename": "766b7c7/{state}.h5",
+        "manifest": "acs_local_766b7c7_slices.json",
+        # The Hugging Face commit of the national file the slices were cut
+        # from (populace_us_2024_acs_local.h5, sha256 3ce781c4...838d6c),
+        # the one policyengine.py 6.20.0 pins.
+        "revision": "28f355b8931d14fd9705ebe818554f578f1719d6",
+        "district_congress": 119,
+        "format": "single_year",
     },
     # Add the 120th Congress source here once the microcosm release that
     # assigns households to 120th districts exists (microcosm #1526).
 }
-DEFAULT_STATE_DATASET = "us-data-cd119"
+# New scores use the ACS local-area release; a stored score (the 2026
+# analyses) keeps the dataset it was computed on.
+#
+# The tracker shares this dataset with App v3, but not the model version:
+# publish-reform.yml installs the newest policyengine-us, while App v3 runs
+# policyengine-us 2.2.2 through policyengine.py 6.20.0. The same reform can
+# therefore give different numbers in the two.
+DEFAULT_STATE_DATASET = "acs-local-766b7c7"
+LEGACY_STATE_DATASET = "us-data-cd119"
+DATASET_MANIFESTS = Path(__file__).parent / "data"
+DATASET_CACHE = Path(
+    os.environ.get("TRACKER_DATASET_CACHE")
+    or Path.home() / ".cache" / "policyengine-tracker"
+)
 
 
 def state_dataset_source(name: str | None = None) -> dict:
@@ -172,6 +215,135 @@ def state_dataset_source(name: str | None = None) -> dict:
     return {"name": name, **STATE_DATASETS[name]}
 
 
+def stored_state_dataset_source(name: str | None, version: str | None) -> tuple[dict, str]:
+    """The source a stored score was computed on, from its dataset_name and
+    dataset_version, and how it was matched.
+
+    A pinned build (a source with a dataset_version, such as an ACS
+    local-area build) matches on its version, so a score stays on its own
+    build after a later build becomes the default. A source without a pinned
+    version (the 2026 files, whose stored version is the installed
+    policyengine-us-data package) matches on its name. A stored name no
+    source carries, or none, is a score from before the tracker recorded
+    its state files: those all ran on the 2026 files.
+    """
+    if version:
+        for key, source in STATE_DATASETS.items():
+            if source.get("dataset_version") == version:
+                return state_dataset_source(key), "matched on its version"
+    for key, source in STATE_DATASETS.items():
+        if not source.get("dataset_version") and source["dataset_name"] == name:
+            return state_dataset_source(key), "matched on its name"
+    family = [k for k, s in STATE_DATASETS.items() if s["dataset_name"] == name]
+    if family:
+        if version:
+            raise ValueError(
+                f"The stored score is on {name} {version}, which STATE_DATASETS no "
+                f"longer lists. Add that build back to rescore on it, or choose "
+                f"another source with --state-dataset."
+            )
+        key = DEFAULT_STATE_DATASET if DEFAULT_STATE_DATASET in family else family[0]
+        return state_dataset_source(key), "no stored version; matched on its name"
+    return (
+        state_dataset_source(LEGACY_STATE_DATASET),
+        "scored before the tracker recorded its state files",
+    )
+
+
+def choose_state_dataset(reform: dict, name: str | None = None) -> tuple[dict, str]:
+    """The state dataset a reform scores on, and why.
+
+    An explicit choice (``--state-dataset``, else TRACKER_STATE_DATASET)
+    wins. Otherwise a stored score keeps the source it was computed on (a
+    recompute or another year of a 2026 analysis stays on the 2026 files,
+    and an ACS local-area score on its own build), and a new score uses the
+    ACS local-area release.
+    """
+    chosen = name or os.environ.get("TRACKER_STATE_DATASET")
+    if chosen:
+        return state_dataset_source(chosen), "chosen explicitly"
+    stored_name = reform.get("dataset_name")
+    stored_version = reform.get("dataset_version")
+    if not stored_name and not reform.get("computed"):
+        return state_dataset_source(DEFAULT_STATE_DATASET), "new score"
+    source, how = stored_state_dataset_source(stored_name, stored_version)
+    stored = " ".join(str(v) for v in (stored_name, stored_version) if v) or "no dataset"
+    return source, f"keeps its stored score's source, {source['name']} (stored: {stored}; {how})"
+
+
+def slice_manifest(source: dict) -> dict:
+    """The pinned SHA-256 (and size) of each state's slice of a sliced source."""
+    return json.loads((DATASET_MANIFESTS / source["manifest"]).read_text())["slices"]
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 24), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def fetch_modal_slice(state: str, source: dict) -> str:
+    """Download a state's slice from its Modal Volume, once, and check it.
+
+    Needs the modal package and Modal credentials (MODAL_TOKEN_ID and
+    MODAL_TOKEN_SECRET, or a local `modal token` profile). Raises unless
+    the file matches the manifest's SHA-256.
+    """
+    state_upper = state.upper()
+    expected = slice_manifest(source)[state_upper]["sha256"]
+    path = DATASET_CACHE / source["name"] / f"{state_upper}.h5"
+    if path.exists() and _sha256(path) == expected:
+        print(f"    Using cached {state_upper} slice ({source['name']})")
+        return str(path)
+    import modal
+
+    print(f"    Downloading {state_upper} slice ({source['name']}) from Modal...")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(".part")
+    volume = modal.Volume.from_name(source["modal_volume"])
+    with open(partial, "wb") as f:
+        f.writelines(volume.read_file(source["filename"].format(state=state_upper)))
+    actual = _sha256(partial)
+    if actual != expected:
+        partial.unlink()
+        raise ValueError(
+            f"{state_upper} slice from {source['modal_volume']} has SHA-256 {actual}, "
+            f"not the pinned {expected}"
+        )
+    partial.replace(path)
+    print(f"    Dataset ready: {path}")
+    return str(path)
+
+
+def open_state_dataset(path: str, source: dict):
+    """What a Microsimulation takes as its dataset: the file's path, or, for
+    a single-year slice, the loaded dataset with its missing parent IDs set.
+
+    The ASEC/PUF records of the ACS local-area release leave parent_1_id and
+    parent_2_id missing (the ACS records store 0, "unknown"); current
+    policyengine-us refuses missing inputs, so they become 0 too. The fill
+    is needed only because the tracker runs the newest policyengine-us:
+    App v3's 2.2.2 reads the slices as they are.
+    """
+    if source.get("format") != "single_year":
+        return path
+    from policyengine_us.data import USSingleYearDataset
+
+    dataset = USSingleYearDataset(file_path=path)
+    fill_missing_parent_ids(dataset.person)
+    return dataset
+
+
+def fill_missing_parent_ids(person) -> None:
+    for column in ("parent_1_id", "parent_2_id"):
+        if column in person.columns:
+            person[column] = person[column].fillna(0).astype("int64")
+
+
 def state_dataset_version(source: dict) -> str:
     """Version string stored with the analysis. Sources without a pinned
     version keep the old behavior: the installed policyengine-us-data."""
@@ -179,7 +351,11 @@ def state_dataset_version(source: dict) -> str:
 
 
 def get_state_dataset(state: str, source: dict | None = None) -> str:
-    """Download a state's dataset from Hugging Face."""
+    """Download a state's dataset: a sliced source's file from its Modal
+    Volume, any other from Hugging Face."""
+    source = source or state_dataset_source()
+    if source.get("modal_volume"):
+        return fetch_modal_slice(state, source)
     try:
         from huggingface_hub import hf_hub_download
     except ImportError:
@@ -187,7 +363,6 @@ def get_state_dataset(state: str, source: dict | None = None) -> str:
             "huggingface_hub not installed. Run: pip install huggingface_hub"
         )
 
-    source = source or state_dataset_source()
     state_upper = state.upper()
     filename = source["filename"].format(state=state_upper)
 
@@ -412,24 +587,34 @@ def run_simulations(
     # dataset (populace-us); state reforms use the geocoded state dataset for
     # district impacts. get_national_dataset() returns None so Microsimulation
     # uses its default.
-    dataset = get_national_dataset() if state == "us" else get_state_dataset(state, state_dataset)
+    if state == "us":
+        path = get_national_dataset()
+        source = {}
+    else:
+        source = state_dataset or state_dataset_source()
+        path = get_state_dataset(state, source)
+
+    def dataset():
+        # A loaded dataset each, so neither simulation sees the other's inputs.
+        return open_state_dataset(path, source) if path else None
+
     ReformClass = create_reform_class(reform_params)
 
     print("    Running baseline simulation...")
     if baseline_params:
         BaselineClass = create_reform_class(baseline_params)
         baseline = (
-            Microsimulation(reform=BaselineClass, dataset=dataset)
-            if dataset
+            Microsimulation(reform=BaselineClass, dataset=dataset())
+            if path
             else Microsimulation(reform=BaselineClass)
         )
     else:
-        baseline = Microsimulation(dataset=dataset) if dataset else Microsimulation()
+        baseline = Microsimulation(dataset=dataset()) if path else Microsimulation()
 
     print("    Running reform simulation...")
     reformed = (
-        Microsimulation(reform=ReformClass, dataset=dataset)
-        if dataset
+        Microsimulation(reform=ReformClass, dataset=dataset())
+        if path
         else Microsimulation(reform=ReformClass)
     )
 
@@ -599,6 +784,18 @@ def compute_decile_impact(baseline, reformed, state: str, year: int = 2026) -> d
     )
 
 
+def at_large_district_geoids(geoids, state_fips: int, num_districts: int):
+    """Read an at-large state's district 00 as district 1.
+
+    Microcosm numbers the one district of an at-large state 00 (Alaska 200,
+    Delaware 1000); the 2026 files and the map use 01 (201, 1001). Other
+    states pass through unchanged.
+    """
+    if num_districts != 1:
+        return geoids
+    return np.where(geoids == state_fips * 100, state_fips * 100 + 1, geoids)
+
+
 def compute_district_impacts(baseline, reformed, state: str, year: int = 2026) -> dict:
     """
     Compute impacts by congressional district.
@@ -628,14 +825,22 @@ def compute_district_impacts(baseline, reformed, state: str, year: int = 2026) -
     household_weight = baseline.calculate("household_weight", year).values
     household_count_people = baseline.calculate("household_count_people", year).values
     household_income_decile = baseline.calculate("household_income_decile", year).values
-    cd_geoid = baseline.calculate("congressional_district_geoid", year).values
+    cd_geoid = at_large_district_geoids(
+        baseline.calculate("congressional_district_geoid", year).values,
+        state_fips,
+        num_districts,
+    )
 
     # Person-level raw arrays for per-district poverty
     baseline_poverty_person = baseline.calculate("person_in_poverty", year).values.astype(float)
     reform_poverty_person = reformed.calculate("person_in_poverty", year).values.astype(float)
     person_weight = baseline.calculate("person_weight", year).values
     person_age = baseline.calculate("age", year).values
-    person_cd_geoid = baseline.calculate("congressional_district_geoid", year, map_to="person").values
+    person_cd_geoid = at_large_district_geoids(
+        baseline.calculate("congressional_district_geoid", year, map_to="person").values,
+        state_fips,
+        num_districts,
+    )
 
     # Check if congressional district data is available
     unique_geoids = np.unique(cd_geoid)
@@ -848,9 +1053,19 @@ def write_to_supabase(supabase, reform_id: str, impacts: dict, reform_params: di
     if multi_year:
         import json
         # Fetch existing record to preserve other years' data
-        existing = supabase.table("reform_impacts").select("model_notes").eq("id", reform_id).execute()
+        existing = (
+            supabase.table("reform_impacts")
+            .select("model_notes,dataset_name,dataset_version")
+            .eq("id", reform_id)
+            .execute()
+        )
         existing_notes = {}
+        existing_dataset = {}
         if existing.data and len(existing.data) > 0:
+            existing_dataset = {
+                "datasetName": existing.data[0].get("dataset_name"),
+                "datasetVersion": existing.data[0].get("dataset_version"),
+            }
             notes = existing.data[0].get("model_notes")
             if isinstance(notes, dict):
                 existing_notes = notes
@@ -863,8 +1078,25 @@ def write_to_supabase(supabase, reform_id: str, impacts: dict, reform_params: di
             elif notes is None:
                 existing_notes = {}
 
-        # Preserve existing impacts_by_year
+        # Preserve existing impacts_by_year. Years written before each year
+        # recorded its dataset take the stored row's dataset, which every
+        # earlier write of the analysis used unless one chose another. A row
+        # with no stored version (or no name) gets the name of the source the
+        # loader rule maps it to, with no version: the 2026 files for a row
+        # from before the tracker recorded its state files.
         impacts_by_year = existing_notes.get("impacts_by_year", {})
+        if existing and existing.data:
+            if not existing_dataset.get("datasetVersion"):
+                source, _ = stored_state_dataset_source(
+                    existing_dataset.get("datasetName"), None
+                )
+                existing_dataset = {
+                    "datasetName": source["dataset_name"],
+                    "datasetVersion": None,
+                }
+            for entry in impacts_by_year.values():
+                if isinstance(entry, dict) and not entry.get("datasetName"):
+                    entry.update(existing_dataset)
 
         # Add this year's impacts
         year_str = str(analysis_year)
@@ -876,6 +1108,10 @@ def write_to_supabase(supabase, reform_id: str, impacts: dict, reform_params: di
             "decileImpact": impacts["decileImpact"],
             "districtImpacts": impacts.get("districtImpacts"),
             "computedAt": impacts["computedAt"],
+            # Each year names its own dataset: an explicit --state-dataset
+            # can put two years of one analysis on different datasets.
+            "datasetName": dataset["name"],
+            "datasetVersion": dataset["version"],
         }
         congress_notes = district_congress_notes(impacts)
         if congress_notes:
@@ -1018,9 +1254,10 @@ Examples:
         type=str,
         choices=sorted(STATE_DATASETS),
         default=None,
-        help="State dataset source (default: TRACKER_STATE_DATASET, else "
-             f"{DEFAULT_STATE_DATASET}). Sets which Congress's districts the "
-             "district results use."
+        help="State dataset source for every reform in the run (default: "
+             "TRACKER_STATE_DATASET, else per reform: the stored score's dataset "
+             f"when there is one, else {DEFAULT_STATE_DATASET}). Sets which "
+             "Congress's districts the district results use."
     )
     parser.add_argument(
         "--output",
@@ -1078,12 +1315,7 @@ Examples:
             print(f"  {r['id']:30} [{r['state'].upper()}] ({status})")
         return 0
 
-    state_dataset = state_dataset_source(args.state_dataset)
-    print(
-        f"\nState dataset: {state_dataset['name']} "
-        f"({state_dataset['district_congress']}th Congress districts)"
-    )
-    print(f"Processing {len(reforms)} reform(s)...")
+    print(f"\nProcessing {len(reforms)} reform(s)...")
 
     results = {}
 
@@ -1103,6 +1335,15 @@ Examples:
             continue
 
         try:
+            # New scores use the ACS local-area release; a stored score keeps
+            # the dataset it was computed on.
+            state_dataset, why = choose_state_dataset(reform, args.state_dataset)
+            if state != "us":
+                print(
+                    f"  State dataset: {state_dataset['name']} ({why}; "
+                    f"{state_dataset['district_congress']}th Congress districts)"
+                )
+
             # Determine simulation year: use --year if provided, otherwise detect from reform params
             if args.year:
                 sim_year = args.year

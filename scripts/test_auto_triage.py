@@ -10,6 +10,7 @@ test_triage_core.py. No network and no keys. Run with:
 import json
 import sys
 import types
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -414,6 +415,14 @@ def test_retriage_records_a_new_link_to_the_same_text(monkeypatch):
 
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The date auto_triage takes as today; set clock["today"] to move it."""
+    now = {"today": date(2026, 12, 4)}
+    monkeypatch.setattr(auto_triage, "today_utc", lambda: now["today"])
+    return now
+
+
 def apply_updates(db):
     """Write the recorded priority_signals updates back to the rows, as the
     database would between runs."""
@@ -424,7 +433,7 @@ def apply_updates(db):
     db.update_filters.clear()
 
 
-def test_a_text_that_cannot_be_read_stops_holding_a_retriage_slot(monkeypatch):
+def test_a_text_that_cannot_be_read_stops_holding_a_retriage_slot(monkeypatch, clock):
     # 40 bills with a new link, the first 30 by priority unreadable (a PDF
     # over the cap, a page with no bill text). Each failed link is tried on
     # RETRIAGE_FETCH_TRIES runs, then skipped, so the other 10 get read.
@@ -455,7 +464,11 @@ def test_a_text_that_cannot_be_read_stops_holding_a_retriage_slot(monkeypatch):
     # Runs 1 and 2 retry the 30 unreadable links; run 3 reads the other 10.
     assert reads == [(30, 0, 30), (30, 0, 30), (10, 10, 0)]
     first = db.rows["processed_bills"][0]["priority_signals"]
-    assert first["text_fetch_failed"] == {"url": "https://ga.gov/bad0/v2.pdf", "tries": 2}
+    assert first["text_fetch_failed"] == {
+        "url": "https://ga.gov/bad0/v2.pdf",
+        "tries": 2,
+        "last_try": "2026-12-04",
+    }
     # The score's own link is kept.
     assert first["text_url"] == "https://ga.gov/0/v1.pdf"
 
@@ -466,7 +479,73 @@ def test_a_text_that_cannot_be_read_stops_holding_a_retriage_slot(monkeypatch):
     assert [b["bill_id"] for b, _ in changed][0] == 0
 
 
-def test_retriage_records_failed_reads_except_in_a_dry_run(monkeypatch):
+def test_a_skipped_link_is_tried_again_a_week_after_its_last_failed_try(
+    monkeypatch, clock, capsys
+):
+    # A legislature site that is down on the first two daily runs: the link
+    # is skipped, then tried once RETRIAGE_RETRY_DAYS days after the last
+    # failed try. A retry that fails starts the wait over; one that reads
+    # the text rescores the bill.
+    db = FakeDB({"processed_bills": retriage_rows()[:1], "research": []})
+    site = {"up": False}
+
+    def fetch(url, session=None):
+        if not site["up"]:
+            return None
+        return {"text": url, "sha256": "new", "source": "bill_text"}
+
+    monkeypatch.setattr(auto_triage, "fetch_bill_text", fetch)
+    logs = {}
+
+    def run(day):
+        clock["today"] = date(2026, 12, day)
+        site["up"] = day >= 16
+        changed, _, failed = auto_triage.fetch_changed_bills(db)
+        for bill in failed:
+            auto_triage.record_fetch_failure(db, bill)
+        apply_updates(db)
+        logs[day] = capsys.readouterr().out
+        return len(changed), len(failed)
+
+    assert auto_triage.RETRIAGE_RETRY_DAYS == 7
+    days = (1, 2, 3, 8, 9, 10, 15, 16)
+    # (rescored, failed) on each run: tried on days 1 and 2, skipped until
+    # day 9 (a week after day 2), skipped again until day 16.
+    expected = [(0, 1), (0, 1), (0, 0), (0, 0), (0, 1), (0, 0), (0, 0), (1, 0)]
+    assert [run(day) for day in days] == expected
+    failed = db.rows["processed_bills"][0]["priority_signals"]["text_fetch_failed"]
+    assert failed == {
+        "url": "https://ga.gov/hb1/v2.pdf",
+        "tries": 3,
+        "last_try": "2026-12-09",
+    }
+    # The log counts the skipped bill on each run that leaves it out.
+    skipped = "1 bills with a new text link are skipped"
+    assert [day for day in days if skipped in logs[day]] == [3, 8, 10, 15]
+
+
+def test_a_failed_read_recorded_without_a_date_is_tried_again(clock):
+    # Records from before the date was stored hold {url, tries} only. The
+    # link is tried on the next run (a failure then records the date), not
+    # skipped for good. A date that cannot be read counts as none.
+    rows = retriage_rows()[:1]
+    failed = {"url": rows[0]["bill_text_url"], "tries": 2}
+    rows[0]["priority_signals"]["text_fetch_failed"] = failed
+    for last_try in (None, "not a date", "12/04/2026"):
+        if last_try is not None:
+            failed["last_try"] = last_try
+        candidates, waiting = auto_triage.retriage_candidates(rows, set(), set())
+        assert [b["bill_id"] for b in candidates] == [1] and waiting == 0
+    # A dated record waits; a link tried on fewer runs than
+    # RETRIAGE_FETCH_TRIES does not, whatever its date.
+    failed["last_try"] = "2026-12-04"
+    assert auto_triage.retriage_candidates(rows, set(), set()) == ([], 1)
+    failed["tries"] = 1
+    candidates, waiting = auto_triage.retriage_candidates(rows, set(), set())
+    assert [b["bill_id"] for b in candidates] == [1] and waiting == 0
+
+
+def test_retriage_records_failed_reads_except_in_a_dry_run(monkeypatch, clock):
     db = FakeDB({"processed_bills": retriage_rows(), "research": []})
     monkeypatch.setattr(auto_triage, "create_client", lambda url, key: db)
     monkeypatch.setattr(auto_triage, "Anthropic", lambda api_key: None)
@@ -480,7 +559,11 @@ def test_retriage_records_failed_reads_except_in_a_dry_run(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["auto_triage.py", "--retriage-changed"])
     assert auto_triage.main() == 0
     (update,) = db.updates
-    assert update["priority_signals"]["text_fetch_failed"] == {"url": "https://ga.gov/hb1/v2.pdf", "tries": 1}
+    assert update["priority_signals"]["text_fetch_failed"] == {
+        "url": "https://ga.gov/hb1/v2.pdf",
+        "tries": 1,
+        "last_try": "2026-12-04",
+    }
     assert update["priority_signals"]["text_url"] == "https://ga.gov/hb1/v1.pdf"
 
 

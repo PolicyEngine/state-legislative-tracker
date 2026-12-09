@@ -328,10 +328,10 @@ const StatePanel = memo(({ stateAbbr, onBillSelect }) => {
                       {(() => {
                         // Look up legislative stage from pipeline data: by the
                         // bill the research row names, its ID, then its title's number.
-                        const sessionYear = parseResearchId(bill.id)?.sessionYear ?? null;
+                        const session = parseResearchId(bill.id)?.sessionSuffix ?? null;
                         const stage =
                           findProcessedValue(stages, bill.legiscanBillId, researchBillKey(bill.id)) ||
-                          findProcessedValue(stages, null, billKey(stateAbbr, bill.bill, sessionYear));
+                          findProcessedValue(stages, null, billKey(stateAbbr, bill.bill, session));
                         return stage ? <StageBadge stage={stage} /> : null;
                       })()}
                       {bill.status !== 'Published' && (

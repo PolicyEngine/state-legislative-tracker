@@ -65,6 +65,11 @@ on:
         required: false
         default: false
         type: boolean
+      state_dataset:
+        description: 'Optional state dataset source (a STATE_DATASETS key in scripts/compute_impacts.py, e.g. "us-data-cd119"). Empty: score as a new reform on the ACS local-area release. Set it to rescore an id that has a stored score; the upload refuses to move a stored score to another dataset otherwise.'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   publish-reform:
@@ -88,7 +93,7 @@ jobs:
         # flat_rate). Install data first, then upgrade the model — the same
         # current-model pairing the hosted API scores against.
         run: |
-          pip install policyengine-us-data supabase numpy pyyaml python-dotenv huggingface_hub
+          pip install policyengine-us-data supabase numpy pyyaml python-dotenv huggingface_hub modal
           pip install --upgrade policyengine-us
           python -c 'from importlib.metadata import version; print("model", version("policyengine-us"), "/ data", version("policyengine-us-data"))'
 
@@ -144,16 +149,28 @@ jobs:
 
       - name: Compute impacts
         env:
-          # State datasets (states/XX.h5) come from the public, ungated
+          # This path has no stored score to read, so every run scores as a
+          # new reform, on the ACS local-area release, unless the
+          # state_dataset input names a source. The upload step below refuses
+          # to move an id's stored score to another dataset, so rescoring a
+          # 2026 bill here needs state_dataset (e.g. "us-data-cd119").
+          #
+          # An ACS local-area slice comes from a Modal Volume (checked against
+          # the SHA-256 pinned in scripts/data/), hence the Modal token. The
+          # legacy state files (states/XX.h5) come from the public, ungated
           # policyengine/policyengine-us-data Hugging Face repo, and the
           # national default from the public, ungated populace-us dataset, so
-          # the download needs no Hugging Face token. If either is ever gated,
-          # use a Trusted Publishers OIDC exchange, not a stored token.
+          # those downloads need no Hugging Face token. If either is ever
+          # gated, use a Trusted Publishers OIDC exchange, not a stored token.
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           REFORM_ID: ${{ inputs.id }}
+          STATE_DATASET: ${{ inputs.state_dataset }}
         run: |
           python scripts/compute_impacts.py \
             --reform-json /tmp/reform-config.json \
-            --output "analyses/${REFORM_ID}.json"
+            --output "analyses/${REFORM_ID}.json" \
+            ${STATE_DATASET:+--state-dataset "$STATE_DATASET"}
 
       - name: Merge research metadata
         env:
@@ -171,7 +188,12 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           REFORM_ID: ${{ inputs.id }}
-        run: python scripts/publish_analysis.py "analyses/${REFORM_ID}.json"
+          # A state_dataset choice is the explicit decision that lets the
+          # upload replace a stored score computed on another dataset.
+          STATE_DATASET: ${{ inputs.state_dataset }}
+        run: |
+          python scripts/publish_analysis.py "analyses/${REFORM_ID}.json" \
+            ${STATE_DATASET:+--allow-dataset-change}
 
       - name: Validate artifact (dry run)
         if: inputs.dry_run == true

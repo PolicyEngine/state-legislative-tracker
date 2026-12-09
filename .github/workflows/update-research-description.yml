@@ -62,18 +62,34 @@ jobs:
               exit(1)
           EOF
 
+  # The redeploy is its own job in the shared deploy group (see deploy.yml),
+  # so it never runs alongside another deploy. The update job has no group,
+  # so a pending deploy that GitHub cancels never takes the Supabase write
+  # with it. A job with `needs` runs only when the job it needs succeeded.
+  deploy:
+    needs: update
+    if: ${{ inputs.redeploy }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: publish-bill-deploy
+      cancel-in-progress: false
+    steps:
       - name: Checkout code
-        if: ${{ inputs.redeploy }}
         uses: actions/checkout@v4
         with:
           ref: main
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Install Modal
-        if: ${{ inputs.redeploy }}
         run: pip install modal
 
       - name: Redeploy with updated pre-rendered pages
-        if: ${{ inputs.redeploy }}
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}

@@ -73,6 +73,7 @@ export function DataProvider({ children }) {
             analysisYear: modelNotes?.analysis_year,
             impactsByYear: modelNotes?.impacts_by_year,
             policyengineUsVersion: item.policyengine_us_version,
+            datasetName: item.dataset_name,
             datasetVersion: item.dataset_version,
           };
         }

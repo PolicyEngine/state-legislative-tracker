@@ -1,0 +1,806 @@
+{
+ "release_id": "microcosm-us-2024-national/populace-us-2024-spm-20260915",
+ "is_local_area": false,
+ "targets": [
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.adjusted_gross_income@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "adjusted gross income",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "adjusted_gross_income"
+   ],
+   "relative_error": 0.015273344326827788,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.return_count@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "count",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "tax_unit_is_filer"
+   ],
+   "relative_error": 0.012074795811668924,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_no_children_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": -0.008770676792109813,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.85_plus.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.002644224745668558,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_three_or_more_children_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": -0.0017915471817933236,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.75_to_79.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0012431955837719781,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_one_child_claims@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": -0.001232284627962508,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.real_estate_taxes_claims@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "real estate taxes",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "real_estate_taxes"
+   ],
+   "relative_error": -0.0012083270674766516,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.20_to_24.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0011616105511199964,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_ira_distributions_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "ira distributions",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "taxable_ira_distributions"
+   ],
+   "relative_error": -0.0011360704917613104,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": -0.001088201470606961,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "census_stc.fy2023.individual_income_tax_collections.ga.t40.collections@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "collections",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "state_income_tax"
+   ],
+   "relative_error": -0.0010307712263572964,
+   "source": "state_income_tax",
+   "target_role": "state_income_tax",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "government"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_ira_distributions_returns@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "ira distributions",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "taxable_ira_distributions"
+   ],
+   "relative_error": -0.001003897025438024,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.real_estate_taxes_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "real estate taxes",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "real_estate_taxes"
+   ],
+   "relative_error": -0.0009989367858118231,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_no_children_claims@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": 0.0009693327398771373,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_one_child_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": -0.0009640184853837005,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.itemized_deductions_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "itemized taxable income deductions",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "itemized_taxable_income_deductions"
+   ],
+   "relative_error": -0.0008987322565388901,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.55_to_59.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0008925481671532494,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.50_to_54.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0008039421820026308,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.70_to_74.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0007485591305795369,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.0_to_4.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0007231422184046686,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "usda_snap.fy2024.state_benefits.sero.ga.total_benefits@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "total benefits",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "snap"
+   ],
+   "relative_error": -0.000698808756323199,
+   "source": "usda_snap",
+   "target_role": "snap_total",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "government"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_social_security_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "taxable social security",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "tax_unit_taxable_social_security"
+   ],
+   "relative_error": -0.0006901486519358004,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_pension_income_returns@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "taxable pension income",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "taxable_pension_income"
+   ],
+   "relative_error": -0.0006440037983552624,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_three_or_more_children_claims@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": 0.0005933704060761504,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.10_to_14.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0005916203409606692,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.wages_salaries_returns@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "employment income",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "employment_income"
+   ],
+   "relative_error": -0.000572949346072105,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_pension_income_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "taxable pension income",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "taxable_pension_income"
+   ],
+   "relative_error": -0.0005530095615561872,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.35_to_39.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0005205399798059404,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.25_to_29.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0004353701056351914,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.5_to_9.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.00043507423540834714,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.30_to_34.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0004182050362010622,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.45_to_49.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.000390782995254266,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.taxable_social_security_returns@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "taxable social security",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "tax_unit_taxable_social_security"
+   ],
+   "relative_error": -0.0003698947444214272,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_broad.ga.all.wages_salaries_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "employment income",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "employment_income"
+   ],
+   "relative_error": -0.00036519092974951966,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "usda_snap.fy2024.state_average_monthly_households.sero.ga.average_monthly_households@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "average monthly households",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "snap"
+   ],
+   "relative_error": 0.00030179434978141675,
+   "source": "usda_snap",
+   "target_role": "snap_households",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "household"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.65_to_69.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0002845440455067436,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.40_to_44.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": 0.00024443142438252964,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.60_to_64.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.0002119472677864715,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.80_to_84.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -0.00013523681136363508,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_claims@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": -0.00013433118475402825,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_two_children_amount@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "total",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": -0.00010339040457990912,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  },
+  {
+   "name": "census_pep.v2024.cy2024.state_resident_population.13.15_to_19.population@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "population",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [],
+   "relative_error": -8.233829031678432e-05,
+   "source": "census_population",
+   "target_role": "population_age",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "person"
+   }
+  },
+  {
+   "name": "irs_soi.ty2022.historic_table_2.state_eitc.ga.ga.eitc_two_children_claims@2024",
+   "level": "state",
+   "state": "GA",
+   "geography": "GA",
+   "variable": "eitc",
+   "variable_label": null,
+   "measure": "count",
+   "policyengine_variables": [
+    "eitc"
+   ],
+   "relative_error": 1.557179428296273e-05,
+   "source": "irs_soi",
+   "target_role": "soi_fiscal_distribution",
+   "calibration_status": "included",
+   "chronicle": {
+    "entity_name": "tax_unit"
+   }
+  }
+ ]
+}

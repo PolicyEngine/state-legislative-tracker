@@ -40,8 +40,8 @@ link, which App v3's bill overview shows.
 """
 
 import os
+import re
 import sys
-import json
 import hashlib
 import argparse
 import time
@@ -514,6 +514,31 @@ OVERTIME_TAX_PHRASES = (
     "overtime subtraction",
 )
 
+# State-specific text that puts a bill on the personal income tax. New York
+# bills often have a short title such as "Relates to the real property tax
+# credit", and the summary need not cite section 606. In New York that credit
+# is an income tax credit (Tax Law 606(e)); in other states it is usually a
+# credit against a local property tax (see never_relevant).
+STATE_INCOME_TAX_CONTEXT = {
+    "NY": ("real property tax credit",),
+}
+
+
+def _bill_state(bill):
+    """Two-letter state code of a raw OpenStates bill (from its jurisdiction)
+    or a normalized one (its state); empty when the bill carries neither."""
+    if bill.get("state"):
+        return bill["state"].upper()
+    jurisdiction = bill.get("jurisdiction")
+    name = jurisdiction.get("name", "") if isinstance(jurisdiction, dict) else ""
+    return STATE_ABBR.get(name, "")
+
+
+def _has_word(text, words):
+    """Whether text has any of words as a whole word or phrase, not inside a
+    longer word ("corporate" does not match "incorporates")."""
+    return any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text) for w in words)
+
 
 def is_relevant_bill(bill):
     """
@@ -532,24 +557,46 @@ def is_relevant_bill(bill):
 
     title = (title_field + " " + desc_field + " " + abstract_text).lower()
 
-    # Keywords that indicate relevance (individual tax/benefits)
+    # Keywords that name a household income tax or benefit provision.
     relevant_keywords = [
-        "personal income tax", "individual income tax",
-        "state income tax",
         "income tax; reduce", "income tax; exclude",
-        "income tax rate", "tax bracket", "flat tax",
+        "income tax rate",
         "standard deduction",
         "eitc", "earned income tax credit", "earned income credit",
         "child tax credit", "child and dependent care", "child and dependent care credit",
         "personal exemption",
         "working families tax credit", "working families credit",
-        "snap benefit", "food stamp",
         "retirement income", "pension income", "pension exclusion",
         "social security benefits", "social security income",
         "renter's credit", "renters' credit", "renters credit", "rent rebate",
         "tip income", "qualified tips",
-        # Broad on purpose (recall first; triage drops the noise). The
-        # exclusions below still apply, e.g. to film production credits.
+        # Income tax credits for sales tax paid, which the sales tax
+        # exclusion below would otherwise drop: Maine's sales tax fairness
+        # credit, Idaho's grocery credit, Hawaii's food/excise tax credit and
+        # Colorado's sales tax refund.
+        "sales tax fairness credit", "grocery credit", "grocery sales tax credit",
+        "food/excise tax credit", "food excise tax credit", "sales tax refund",
+        "sales tax paid on groceries", "food sales tax credit",
+    ]
+
+    # Household keywords that sales tax bills also use ("exempts items
+    # purchased with SNAP benefits", "a flat tax on retail sales"). They keep
+    # a bill that has no sales tax keyword (see the order at the end).
+    weak_relevant_keywords = ["tax bracket", "flat tax", "snap benefit", "food stamp"]
+
+    # Generic names for an income tax credit for sales tax paid. Business
+    # bills use them too, so they keep a bill only when it also names the
+    # income tax (Oklahoma's sales tax relief credit, a low-income sales tax
+    # credit). Kansas's "food sales tax credit" is specific enough to be a
+    # household keyword above.
+    income_tax_sales_tax_credits = ["sales tax credit", "sales tax relief credit"]
+
+    # Keywords that put a bill on the income tax without naming a household
+    # provision. Broad on purpose (recall first; triage drops the noise). All
+    # exclusions apply to them, including the production credits, industry
+    # credits and sales taxes below.
+    broad_keywords = [
+        "personal income tax", "individual income tax", "state income tax",
         "income tax credit", "income tax exemption", "income tax deduction",
         "income tax rebate",
     ]
@@ -557,7 +604,8 @@ def is_relevant_bill(bill):
     # Local property tax credits (on a vehicle or a home's assessed value)
     # are out of scope even though they say "property tax credit". They are
     # dropped only when nothing in the text puts the bill on the income tax:
-    # New York's real property tax credit is an income tax credit.
+    # New York's real property tax credit is an income tax credit (see
+    # STATE_INCOME_TAX_CONTEXT).
     never_relevant = ["personal property tax", "real property tax credit"]
 
     # Phrases that name a household income tax or credit change outright.
@@ -576,7 +624,11 @@ def is_relevant_bill(bill):
     # Keywords that indicate NOT relevant
     exclude_keywords = [
         # Business/corporate
-        "business tax credit", "corporate", "tariff",
+        # New York City's unincorporated business tax, not every mention of
+        # an unincorporated business ("earned income tax credit; income from
+        # an unincorporated business" stays).
+        "business tax credit", "tariff",
+        "unincorporated business tax", "unincorporated business income tax",
         "enterprise zone", "investment tax credit",
         "franchise tax", "commercial", "employer tax credit",
         "industrial development", "business enterprises",
@@ -584,25 +636,16 @@ def is_relevant_bill(bill):
         "thrift institution", "returnship", "phoenix employee",
         "businesses that develop", "local employment",
         "model management",
-        # Specific industry credits
-        "film tax credit", "film,", "film production", "postproduction",
-        "film and television", "television production",
-        "entertainment production",
-        "agricultural tax credit", "hemp", "timber",
-        "beginning farmer", "farmer tax credit", "carbon farming",
-        "farmers who use",
-        "clean energy", "energy production", "energy investment",
-        "aviation fuel", "hydroelectric", "motor fuel",
+        # Industry credits, film and TV credits and sales taxes are below:
+        # they drop only bills that name no household provision.
         # Local/property taxes
-        "ad valorem", "county;", "city of",
+        "ad valorem", "county;",
         "school district", "municipal",
-        "property tax", "school tax", "star credit", "the star",
+        "property tax", "star credit",
         # Developer/housing credits
         "housing tax credit", "low income housing", "lihtc",
         "at-risk development", "housing development fund",
         "rent stabiliz", "maximum rent",
-        # Sales and use tax
-        "sales and use tax", "sales tax", "retail sales",
         # Charitable/donation credits
         "law enforcement", "contributions to", "foster child support",
         "qualified education expense", "education expense tax credit",
@@ -610,20 +653,19 @@ def is_relevant_bill(bill):
         "organ and tissue", "food rescue", "grocery donation",
         "food donation",
         # Government/authority
-        "authority act", "commission act", "redevelopment authority",
-        "governing authority",
+        "redevelopment authority", "governing authority",
         # Military
         "military", "active duty", "armed forces", "national guard",
         # Health/employer
         "health reimbursement arrangement", "employer health",
         "warming center",
-        "medicaid", "teledentistry", "dentist", "dental",
+        "medicaid", "teledentistry", "dentist",
         "certificate of need", "rural hospital", "sickle cell",
         "fertility", "peachcare",
-        "health insurance affordability", "aca", "marketplace",
+        "health insurance affordability", "marketplace",
         # Education
         "quality basic education", "educational opportunity",
-        "every student act", "school choice", "school voucher",
+        "school choice", "school voucher",
         "education savings",
         # Procedural/administrative
         "levy and sale", "appeal and protest", "carryover", "carried forward",
@@ -634,7 +676,7 @@ def is_relevant_bill(bill):
         "sports betting", "gaming",
         "workforce-ready", "preceptor",
         "firearm", "safe storage",
-        "historic", "rehabilitation of certified",
+        "rehabilitation of certified",
         "emergency power", "generator",
         "fire and emergency",
         "rural development", "disclosure and posting",
@@ -688,7 +730,52 @@ def is_relevant_bill(bill):
         "cannabis", "marijuana", "vapor product", "tobacco", "alcoholic beverages",
     ]
 
-    income_tax_context = any(m in title for m in INCOME_TAX_CONTEXT)
+    # Exclusions matched as whole words or phrases (_has_word), where a
+    # substring would match inside other words: "aca" in "vacation",
+    # "corporate" in "incorporates", "dental" in "incidental", "historic" in
+    # "historical", "city of" in "capacity of", "the star" in "the start",
+    # "school tax" in "preschool tax credit", "authority act" in "authority
+    # action".
+    exclude_words = [
+        "aca", "corporate", "dental", "historic",
+        "city of", "the star", "school tax", "school taxes",
+        "authority act", "commission act", "every student act",
+    ]
+
+    # Film and TV production credits are often income tax credits. They drop
+    # a bill that matches only broad_keywords ("Income tax credit for film
+    # production"), not one that also names a household provision: an
+    # omnibus bill that cuts the income tax rate or exempts overtime, or an
+    # earned income tax credit for film workers.
+    production_credit_keywords = [
+        "film tax credit", "film,", "film production", "postproduction",
+        "film and television", "television production",
+        "entertainment production",
+    ]
+
+    # Other industry credits and sales taxes work the same way. An omnibus
+    # bill can pair a household provision with one ("earned income tax
+    # credit; hemp processing credit", "reduces the individual income tax
+    # rate and the sales tax rate"); a bill about only the industry or the
+    # sales tax, or with only broad income tax wording, still drops. A sales
+    # tax also drops a bill whose only household words are the weak ones.
+    # Corporate and local tax exclusions stay above: those bills often use
+    # household words for a business or a local tax.
+    industry_credit_keywords = [
+        "agricultural tax credit", "timber",
+        "beginning farmer", "farmer tax credit", "carbon farming",
+        "farmers who use",
+        "clean energy", "energy production", "energy investment",
+        "aviation fuel", "hydroelectric", "motor fuel",
+    ]
+    sales_tax_keywords = ["sales and use tax", "sales tax", "retail sales"]
+    late_exclude_keywords = production_credit_keywords + industry_credit_keywords
+    # "hemp" as a word: not Hempstead (NY), Hemphill (TX) or Hempfield (PA).
+    late_exclude_words = ["hemp"]
+
+    income_tax_context = any(m in title for m in INCOME_TAX_CONTEXT) or any(
+        m in title for m in STATE_INCOME_TAX_CONTEXT.get(_bill_state(bill), ())
+    )
 
     if not income_tax_context and any(kw in title for kw in never_relevant):
         return False
@@ -702,15 +789,42 @@ def is_relevant_bill(bill):
         # exclusions still do.
         exclude_keywords = [kw for kw in exclude_keywords if kw != "property tax"]
 
-    if any(kw in title for kw in exclude_keywords):
+    if any(kw in title for kw in exclude_keywords) or _has_word(title, exclude_words):
         return False
 
     if any(kw in title for kw in relevant_keywords):
         return True
 
-    return any(p in title for p in OVERTIME_TAX_PHRASES) or (
+    # An overtime exclusion is a household provision too, so it also keeps a
+    # bill that has a production or industry credit or a sales tax.
+    if any(p in title for p in OVERTIME_TAX_PHRASES) or (
         income_tax_context and "overtime" in title
-    )
+    ):
+        return True
+
+    # With the income tax named, the weak keywords and income tax credits
+    # for sales tax paid are household provisions even beside a sales tax:
+    # a tax swap ("replaces income tax brackets with a flat tax and raises
+    # the sales tax"), or a sales tax credit claimed on the income tax return
+    # under another name ("sales tax relief credit; individual income tax").
+    if "income tax" in title and (
+        any(kw in title for kw in weak_relevant_keywords)
+        or any(kw in title for kw in income_tax_sales_tax_credits)
+    ):
+        return True
+
+    if any(kw in title for kw in sales_tax_keywords):
+        return False
+
+    if any(kw in title for kw in weak_relevant_keywords):
+        return True
+
+    if any(kw in title for kw in late_exclude_keywords) or _has_word(
+        title, late_exclude_words
+    ):
+        return False
+
+    return any(kw in title for kw in broad_keywords)
 
 
 # ============== Supabase Functions ==============

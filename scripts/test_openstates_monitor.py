@@ -211,6 +211,101 @@ def test_sessions_by_state_skips_non_states():
         ("No tax on overtime act", True),
         # The exclusions still apply to the broad "income tax credit".
         ("Income tax credit for film production", False),
+        # A film credit drops a bill only when nothing more specific than
+        # broad income tax wording matches.
+        ("Earned income tax credit; film production workers", True),
+        ("Income tax rate reduction; film production tax credit", True),
+        ("Child tax credit; film and television production credit", True),
+        ("No tax on overtime; film production credit", True),
+        ("Personal income tax credit for film production", False),
+        ("Income tax credit; film production; revise provisions", False),
+        # Only broad wording here, as in the film credit titles above, so the
+        # keywords cannot tell it from a film credit bill.
+        ("Relating to film production tax credit; income tax credit", False),
+        # Industry credits and sales taxes work as film credits do: they drop
+        # a bill only when it names no household provision.
+        ("Earned income tax credit; sales and use tax exemption for groceries", True),
+        ("Earned income tax credit; hemp processing credit", True),
+        ("Earned income tax credit; clean energy credit", True),
+        ("Sales tax; exemption for diapers", False),
+        ("Hemp; industrial hemp licensing", False),
+        ("Personal income tax credit for hemp growers", False),
+        # Broad income tax wording and nothing more specific: only the late
+        # industry and sales tax exclusions drop these.
+        ("Personal income tax credit for timber harvesting", False),
+        ("Income tax credit for clean energy systems", False),
+        ("Income tax credit for retailers that collect sales tax", False),
+        # SNAP, food stamps, a flat tax and tax brackets also appear in sales
+        # tax bills, so a sales tax drops a bill whose only household words
+        # are these. Without a sales tax they still keep it.
+        ("Sales tax; exempts items purchased with SNAP benefits", False),
+        ("Sales and use tax; food stamp purchases exempt", False),
+        ("Sales tax; flat tax of 2 percent on retail sales", False),
+        ("Retail sales tax; tax bracket schedule for vendors", False),
+        ("Income tax; flat tax of 3.5 percent", True),
+        ("SNAP benefits; increase the minimum allotment", True),
+        # With the income tax named, a weak keyword keeps a tax swap bill
+        # even beside a sales tax.
+        ("Individual income tax; flat tax; increases sales tax", True),
+        (
+            "Relating to taxation; replaces income tax brackets with a flat tax "
+            "and raises the sales tax",
+            True,
+        ),
+        (
+            "Personal income tax; consolidates tax brackets; sales and use tax on services",
+            True,
+        ),
+        # Income tax credits for sales tax paid are household provisions
+        # (ME, ID, HI, CO); a sales tax exemption is not.
+        ("Individual income tax; sales tax fairness credit; increase", True),
+        ("Personal income tax; grocery sales tax credit; increase", True),
+        ("Income tax credit for sales tax paid on groceries", True),
+        ("Grocery credit; increase the amount", True),
+        ("Food/excise tax credit; make refundable", True),
+        ("Sales tax refund; amounts by income tier", True),
+        # Other names for the same credit: Kansas's food sales tax credit,
+        # and generic names that need the income tax beside them.
+        ("Kansas food sales tax credit; increase", True),
+        ("Sales tax relief credit; individual income tax; Oklahoma", True),
+        ("Personal income tax; sales tax credit for low-income households", True),
+        ("Sales tax credit for vendors; timely filing", False),
+        # "aca" is matched as a word, so "vacation", "academic" and "vacant"
+        # no longer drop a bill; the ACA itself still does.
+        ("Earned income tax credit; vacation pay", True),
+        ("Child tax credit; academic year", True),
+        ("Earned income tax credit; vacant property", True),
+        ("Income tax credit; ACA premium assistance", False),
+        # Corporate and local tax exclusions still come first, even with
+        # household wording.
+        ("Corporate income tax rate; reduce", False),
+        ("Income tax; local income tax; county option", False),
+        # New York City's unincorporated business tax credit is not modeled.
+        ("Personal income tax; unincorporated business income tax credit", False),
+        ("Unincorporated business tax; New York City; rate", False),
+        # Other mentions of an unincorporated business keep the bill.
+        ("Earned income tax credit; income from an unincorporated business", True),
+        ("Child tax credit; unincorporated business owners", True),
+        # Short exclusions match as whole words or phrases, not inside other
+        # words: these bills used to drop.
+        (
+            "Standard deduction; incorporates federal changes to the Internal Revenue Code",
+            True,
+        ),
+        ("Earned income tax credit; applies from the start of tax year 2027", True),
+        ("Child tax credit; incidental expenses", True),
+        ("Earned income tax credit; increases the capacity of the program", True),
+        ("Child tax credit; preschool tax credit for families", True),
+        ("Child tax credit; adjusts for historical inflation", True),
+        ("Earned income tax credit; requires commission action on outreach", True),
+        ("Personal income tax credit for residents of the town of Hempstead", True),
+        # The exclusions themselves still drop.
+        ("Dental insurance; income tax credit for premiums", False),
+        ("Income tax credit for residents of the City of Buffalo", False),
+        ("Income tax credit; the STAR program", False),
+        ("Historic rehabilitation; income tax credit", False),
+        ("School taxes; senior income tax credit", False),
+        ("Housing Authority Act; income tax credit", False),
     ],
 )
 def test_relevance(title, expected):
@@ -241,6 +336,99 @@ def test_missouri_local_property_tax_credits_stay_out():
     }
     assert om.is_relevant_bill(vehicle) is False
     assert om.is_relevant_bill(home) is False
+    # Also with the jurisdiction OpenStates sends: the New York rule below
+    # does not reach Missouri.
+    missouri = {
+        "id": "ocd-jurisdiction/country:us/state:mo/government",
+        "name": "Missouri",
+    }
+    assert om.is_relevant_bill({**vehicle, "jurisdiction": missouri}) is False
+    assert om.is_relevant_bill({**home, "jurisdiction": missouri}) is False
+    assert om.is_relevant_bill({**home, "state": "MO"}) is False
+
+
+NEW_YORK = {
+    "id": "ocd-jurisdiction/country:us/state:ny/government",
+    "name": "New York",
+}
+
+
+def test_new_york_real_property_tax_credit_is_an_income_tax_credit():
+    # Title and summary of NY S7542 (2015-2016) as shown on nysenate.gov. The
+    # bill amends Tax Law 606, but neither text says "income tax" or "606".
+    text = "Relates to establishing the residential real property tax credit."
+    raw = {"title": text, "abstracts": [{"abstract": text}], "jurisdiction": NEW_YORK}
+    assert om.is_relevant_bill(raw) is True
+    # A normalized bill carries the state code instead of the jurisdiction.
+    normalized = {"title": text, "description": text, "state": "NY"}
+    assert om.is_relevant_bill(normalized) is True
+    # The short title form quoted in the #243 review.
+    short = {
+        "title": "Relates to the real property tax credit",
+        "jurisdiction": NEW_YORK,
+    }
+    assert om.is_relevant_bill(short) is True
+    # Without a state, the text alone still drops, as in Missouri.
+    assert om.is_relevant_bill({"title": text}) is False
+    # New York does not keep a personal property tax credit.
+    vehicle = {
+        "title": "Authorizes a personal property tax credit for disabled veterans",
+        "jurisdiction": NEW_YORK,
+    }
+    assert om.is_relevant_bill(vehicle) is False
+
+
+def test_omnibus_bill_with_a_film_credit_stays_in():
+    # An omnibus tax bill (made-up text): the income tax rate cut keeps it,
+    # although its abstract also creates a film production credit.
+    omnibus = {
+        "title": "Relating to taxation",
+        "abstracts": [
+            {
+                "abstract": "This act reduces the individual income tax rate from "
+                "4.95% to 4.5%. It also creates an income tax credit for qualified "
+                "film production expenses."
+            }
+        ],
+    }
+    assert om.is_relevant_bill(omnibus) is True
+    # The same with an overtime deduction in place of the rate cut.
+    overtime = {
+        "title": "Relating to taxation",
+        "abstracts": [
+            {
+                "abstract": "Creates a deduction for overtime pay and extends the "
+                "film production credit."
+            }
+        ],
+    }
+    assert om.is_relevant_bill(overtime) is True
+
+
+def test_omnibus_bill_with_a_sales_tax_change_stays_in():
+    # The income tax rate cut keeps an omnibus bill that also cuts the sales
+    # tax (made-up text). A sales tax bill whose only income tax wording is
+    # broad still drops.
+    omnibus = {
+        "title": "Relating to taxation",
+        "abstracts": [
+            {
+                "abstract": "Reduces the individual income tax rate and the "
+                "sales tax rate."
+            }
+        ],
+    }
+    assert om.is_relevant_bill(omnibus) is True
+    sales_only = {
+        "title": "Relating to taxation",
+        "abstracts": [
+            {
+                "abstract": "Reduces the state sales tax rate and creates an "
+                "income tax credit for retailers that collect it."
+            }
+        ],
+    }
+    assert om.is_relevant_bill(sales_only) is False
 
 
 class _Response:

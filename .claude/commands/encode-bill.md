@@ -47,10 +47,10 @@ In CI the Supabase, Modal and GitHub credentials are already in the environment.
 
 ## Research ID
 
-Every `{state}-{bill}` below means the bill's **research ID**. Bills from sessions that started before 2027 use `{state}-{bill}` (e.g. `ut-sb60`). From the 2027 sessions on, bill numbers repeat across sessions, so the ID adds the session's first year: `{state}-{bill}-{year}` (e.g. `va-hb979-2027`). Compute it from the bill's `processed_bills.session_name`, never by hand:
+Every `{state}-{bill}` below means the bill's **research ID**. Bills from sessions that started before 2027 use `{state}-{bill}` (e.g. `ut-sb60`). From the 2027 sessions on, bill numbers repeat across sessions, so the ID adds the session's first year: `{state}-{bill}-{year}` (e.g. `ky-hb1-2027`). A special session numbers its bills from 1 as well, so its ID also adds `s` and the special-session number: `ky-hb1-2027s1` for the 2027 first special session (OpenStates `2027S1`; Texas `901` gives `tx-hb1-2027s1`), or a bare `s` when the session label gives no number (`ky-hb1-2027s` for `2027SS`). Compute it from the bill's `processed_bills.session_name`, never by hand:
 
 ```bash
-python3 -c "import sys; sys.path.insert(0, 'scripts'); from bill_identity import research_id; print(research_id('VA', 'HB 979', '2027'))"
+python3 -c "import sys; sys.path.insert(0, 'scripts'); from bill_identity import research_id; print(research_id('KY', 'HB 1', '2027S1'))"
 ```
 
 When the bill came from `processed_bills`, also set `research.legiscan_bill_id` to its `bill_id`, so triage matches the research row to that exact bill.
@@ -658,7 +658,7 @@ VIEW IN SUPABASE:
 
 - SUPABASE_URL and SUPABASE_KEY in `.env.local` (or `.env`), or already in the environment (CI)
 - PolicyEngine-US installed (for district microsimulation)
-- HuggingFace Hub access (for state datasets)
+- Modal credentials (`modal token`, or MODAL_TOKEN_ID/MODAL_TOKEN_SECRET) for the ACS local-area state slices new scores use, and HuggingFace Hub access for the state datasets the 2026 scores were computed on
 - GitHub `bill-review` label exists on the repo (create with `gh label create bill-review` if missing)
 - `gh` CLI authenticated for PR creation
 
