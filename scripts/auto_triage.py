@@ -483,7 +483,6 @@ def build_issue_body(supabase, state):
             "structural": "needs new code",
             "not_modelable": "out of scope",
             "failed": "run failed",
-            "queued": "queued",
         }.get(status, "—")
 
     def by_priority(rows):

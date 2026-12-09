@@ -4,13 +4,27 @@ name: Auto-encode bills
 # triage_core.triage_band) run /encode-bill headless and come out as review
 # PRs. A person still approves each one by merging it; merging publishes it.
 #
+# Three jobs, so the model never holds a Supabase or GitHub write credential:
+#   select   reads Supabase, picks the bills and uploads each one's
+#            processed_bills row (artifact encode-input).
+#   encode   runs the model with only the Anthropic key and the Modal tokens
+#            compute needs. /encode-bill --ci reads bill text and fiscal
+#            notes from the web and writes its files to encode-out/
+#            (artifact encode-{research id}).
+#   publish  runs on a fresh runner and never runs the model.
+#            scripts/publish_encoding.py checks the files as untrusted data,
+#            writes research and reform_impacts as in_review, adds the
+#            description and opens the review PR; then the job posts the
+#            household chart and records the outcome.
+#
 # Off switch: the daily run only happens when the repository variable
 # AUTO_ENCODE_ENABLED is "true". A manual run always works and defaults to a
 # dry run that only prints the picks.
 #
 # Guardrails: at most AUTO_ENCODE_DAILY_CAP bills a day (default 3), one at a
 # time, highest priority first; AUTO_ENCODE_MAX_USD of model spend per bill
-# (default 8); a bill that fails is retried at most once, a week later
+# (default 8); a bill that fails is retried at most once, a week later, and a
+# setup failure before the model starts doesn't count
 # (scripts/select_for_encoding.py); one open review PR per bill.
 on:
   schedule:
@@ -19,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       bill:
-        description: 'One bill instead of the queue, e.g. "GA HB 12" (blank = the queue)'
+        description: 'One bill instead of the queue: "GA HB 12", "GA HB 12 2027" (a session year) or a bill_id (blank = the queue)'
         required: false
         default: ""
         type: string
@@ -34,18 +48,14 @@ on:
         default: true
         type: boolean
       no_writes:
-        description: "Encode, but write nothing to Supabase and open no PR; upload the PR body instead"
+        description: "Encode and check everything, but write nothing to Supabase and open no PR; the PR body is uploaded instead"
         required: false
         default: false
         type: boolean
-      api:
-        description: "Public API to score through (staging always runs with no writes)"
-        required: false
-        default: production
-        type: choice
-        options:
-          - production
-          - staging
+
+permissions:
+  contents: read
+  pull-requests: read
 
 concurrency:
   group: auto-encode
@@ -67,6 +77,8 @@ jobs:
       CAP: ${{ inputs.cap || vars.AUTO_ENCODE_DAILY_CAP || '3' }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v6
         with:
@@ -77,7 +89,16 @@ jobs:
 
       - name: Pick bills
         id: pick
-        run: python scripts/select_for_encoding.py --cap "$CAP" ${BILL:+--bill "$BILL"} --github-output
+        run: python scripts/select_for_encoding.py --cap "$CAP" ${BILL:+--bill "$BILL"} --github-output --records-dir encode-in
+
+      - name: Upload the bills' records
+        if: steps.pick.outputs.count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: encode-input
+          path: encode-in/
+          if-no-files-found: error
+          retention-days: 30
 
       # Read-only: where bills stand, shown on the run's summary page.
       - name: Intake funnel
@@ -95,37 +116,23 @@ jobs:
       max-parallel: 1
       fail-fast: false
     permissions:
-      contents: write        # push the bill/{id} branch
-      pull-requests: write   # open the review PR
+      contents: read
+    # No Supabase key and no GitHub token: the model reads untrusted web
+    # text, so this job holds only what compute needs.
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-      # API v1 client for scoring through the Public API (#246). Without
-      # them, /encode-bill scores with compute_impacts.py. A manual run can
-      # pick staging (the PUBLIC_API_STAGING_* secrets) to test the calls;
-      # its reports live on the staging API, so it never writes or opens a
-      # PR, and the report link in its uploaded PR body won't open on
-      # policyengine.org. Scheduled runs always use production.
-      PUBLIC_API_CLIENT_ID: ${{ inputs.api == 'staging' && secrets.PUBLIC_API_STAGING_CLIENT_ID || secrets.PUBLIC_API_CLIENT_ID }}
-      PUBLIC_API_CLIENT_SECRET: ${{ inputs.api == 'staging' && secrets.PUBLIC_API_STAGING_CLIENT_SECRET || secrets.PUBLIC_API_CLIENT_SECRET }}
-      PUBLIC_API_URL: ${{ inputs.api == 'staging' && 'https://staging-api.policyengine.org' || 'https://api.policyengine.org' }}
-      PUBLIC_API_AUTH0_DOMAIN: ${{ inputs.api == 'staging' && 'policyengine-api-staging.uk.auth0.com' || 'policyengine-api.uk.auth0.com' }}
-      PUBLIC_API_AUDIENCE: ${{ inputs.api == 'staging' && 'https://staging-api.policyengine.org/' || 'https://api.policyengine.org/' }}
-      GH_TOKEN: ${{ github.token }}
       BILL_ID: ${{ matrix.bill.bill_id }}
       BILL_STATE: ${{ matrix.bill.state }}
       BILL_NUMBER: ${{ matrix.bill.bill_number }}
       RESEARCH_ID: ${{ matrix.bill.research_id }}
       MAX_USD: ${{ vars.AUTO_ENCODE_MAX_USD || '8' }}
-      NO_WRITES: ${{ github.event_name == 'workflow_dispatch' && (inputs.no_writes || inputs.api == 'staging') && 'true' || 'false' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -135,13 +142,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Download the bill's record
+        uses: actions/download-artifact@v4
+        with:
+          name: encode-input
+          path: encode-in
+
       - name: Install Claude Code and dependencies
-        # The model for scoring, as publish-reform.yml installs it, plus
-        # Modal for the ACS local-area slices and plotly/kaleido for the
-        # household chart.
+        # Claude Code is pinned, so a flag change (--max-budget-usd,
+        # --allowedTools) can't break the daily run; raise the version on
+        # purpose. Modal is for the ACS local-area slices compute uses, and
+        # pypdf for scripts/fetch_document.py.
+        env:
+          CLAUDE_CODE_VERSION: "2.1.339"
         run: |
-          npm install -g @anthropic-ai/claude-code
-          pip install policyengine-us-data supabase numpy pyyaml python-dotenv huggingface_hub modal requests pypdf plotly kaleido
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          pip install policyengine-us-data numpy pyyaml python-dotenv huggingface_hub modal requests pypdf
           pip install --upgrade policyengine-us
 
       - name: Add swap
@@ -151,41 +167,140 @@ jobs:
           sudo mkswap /mnt/swapfile
           sudo swapon /mnt/swapfile
 
-      - name: Prepare git and labels
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          gh label create auto-encoded --color 1d76db --description "Opened by the auto-encode workflow" 2>/dev/null || true
-          gh label create needs-attention --color d93f0b --description "Result far from the external estimate" 2>/dev/null || true
-
       - name: Encode the bill
-        # Inputs reach the prompt through env, never inline ${{ }}.
+        id: encode
+        # Inputs reach the prompt through env, never inline ${{ }}. Bash is
+        # limited to compute_impacts.py --reform-json and fetch_document.py.
+        #
+        # Residual risk: Write and Edit can change the scripts Bash may run,
+        # and anything in encode-out/ is uploaded as an artifact, so treat
+        # this runner as able to run any code and publish any file. It holds
+        # only the Anthropic key and the Modal tokens, which compute needs;
+        # its checkout keeps no credentials, and every write to Supabase or
+        # GitHub happens in the publish job on a fresh runner.
         run: |
-          rm -f /tmp/encode-bill-outcome.json /tmp/encode-bill-pr.md
-          FLAGS="--ci"
-          if [ "$NO_WRITES" = "true" ]; then FLAGS="--ci --no-writes"; fi
-          claude -p "/encode-bill $BILL_STATE $BILL_NUMBER $FLAGS" \
+          mkdir -p encode-out
+          claude -p "/encode-bill $BILL_STATE $BILL_NUMBER --ci --bill-id $BILL_ID --research-id $RESEARCH_ID" \
             --permission-mode acceptEdits \
-            --allowedTools "Bash,Read,Write,Edit,WebFetch,WebSearch,Agent,Task" \
+            --allowedTools "Read,Write,Edit,Glob,Grep,WebFetch,WebSearch,Agent,Task,Bash(python scripts/compute_impacts.py --reform-json:*),Bash(python3 scripts/compute_impacts.py --reform-json:*),Bash(python scripts/fetch_document.py:*),Bash(python3 scripts/fetch_document.py:*)" \
             --max-budget-usd "$MAX_USD" \
             2>&1 | tee /tmp/claude-output.log
 
-      - name: Record the outcome
-        # claude -p exits 0 even when the command bails, so the outcome file
-        # /encode-bill --ci writes is the contract; none means failed. A
-        # no-writes run records nothing.
-        if: always() && env.NO_WRITES != 'true'
-        run: python scripts/select_for_encoding.py --record --bill-id "$BILL_ID" --outcome-file /tmp/encode-bill-outcome.json --run-url "$RUN_URL"
+      - name: Mark how the encode step ended
+        # skipped means a setup step failed before the model started; the
+        # publish job records nothing for it, so it doesn't use up a retry.
+        if: always()
+        run: |
+          mkdir -p encode-out
+          echo "${{ steps.encode.outcome }}" > encode-out/encode-step.txt
+          cp /tmp/claude-output.log encode-out/ 2>/dev/null || true
 
-      - name: Upload logs
+      - name: Upload the encode files
+        # A plain directory name: upload-artifact skips hidden files.
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: encode-${{ matrix.bill.research_id }}
+          path: encode-out/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [select, encode]
+    if: always() && needs.select.result == 'success' && needs.select.outputs.count != '0' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        bill: ${{ fromJson(needs.select.outputs.matrix) }}
+      max-parallel: 1
+      fail-fast: false
+    permissions:
+      contents: write        # push the bill/{id} branch
+      pull-requests: write   # open the review PR
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      BILL_ID: ${{ matrix.bill.bill_id }}
+      BILL_STATE: ${{ matrix.bill.state }}
+      BILL_NUMBER: ${{ matrix.bill.bill_number }}
+      RESEARCH_ID: ${{ matrix.bill.research_id }}
+      NO_WRITES: ${{ github.event_name == 'workflow_dispatch' && inputs.no_writes && 'true' || 'false' }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install supabase pyyaml requests
+
+      - name: Prepare git and labels
+        if: env.NO_WRITES != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh label create bill-review --color 0e8a16 --description "Bill analysis awaiting review" 2>/dev/null || true
+          gh label create auto-encoded --color 1d76db --description "Opened by the auto-encode workflow" 2>/dev/null || true
+          gh label create needs-attention --color d93f0b --description "Result far from the external estimate" 2>/dev/null || true
+
+      - name: Download the bill's record
+        uses: actions/download-artifact@v4
+        with:
+          name: encode-input
+          path: encode-in
+
+      - name: Download the encode files
+        # None when the encode job never got as far as uploading them: then
+        # nothing is published or recorded.
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: encode-${{ matrix.bill.research_id }}
+          path: encode-out
+
+      - name: Check the files and publish
+        id: publish
+        if: steps.download.outcome == 'success'
+        run: |
+          DRY_RUN=""
+          if [ "$NO_WRITES" = "true" ]; then DRY_RUN="--dry-run"; fi
+          python scripts/publish_encoding.py \
+            --research-id "$RESEARCH_ID" \
+            --bill-id "$BILL_ID" \
+            --record-file "encode-in/${BILL_ID}.json" \
+            --out-dir encode-out \
+            --run-url "$RUN_URL" \
+            $DRY_RUN
+
+      - name: Post the household chart
+        if: steps.publish.outputs.pr_number != ''
+        continue-on-error: true
+        env:
+          PR_NUMBER: ${{ steps.publish.outputs.pr_number }}
+        run: |
+          pip install policyengine-us numpy python-dotenv plotly kaleido
+          python scripts/generate_household_chart.py --reform-id "$RESEARCH_ID" --upload-to-pr "$PR_NUMBER"
+
+      - name: Record the outcome
+        # Runs whenever the encode files arrived, even after a failed
+        # publish. A not_run result (the encode step never started) records
+        # nothing; a no-writes run records nothing.
+        if: always() && steps.download.outcome == 'success' && env.NO_WRITES != 'true'
+        run: python scripts/select_for_encoding.py --record --bill-id "$BILL_ID" --outcome-file encode-out/result.json --run-url "$RUN_URL"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: publish-${{ matrix.bill.research_id }}
           path: |
-            /tmp/claude-output.log
-            /tmp/encode-bill-outcome.json
-            /tmp/encode-bill-pr.md
-            analyses/*.json
+            encode-out/result.json
+            encode-out/artifact.json
+            encode-out/pr-body.md
           if-no-files-found: warn
           retention-days: 30

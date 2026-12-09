@@ -32,8 +32,18 @@ def bill(bill_id, state="GA", number=None, session="2027_28", score=85, priority
     }
 
 
+def rows_by_status(ids, status="published"):
+    """Research rows as select_for_encoding.read_research maps them."""
+    return ids if isinstance(ids, dict) else {i: status for i in ids}
+
+
 def picks(rows, encoded_ids=(), encoded_rids=(), branches=(), cap=10):
-    return [b["bill_id"] for b in sel.pick(rows, set(encoded_ids), set(encoded_rids), set(branches), NOW, cap)]
+    return [
+        b["bill_id"]
+        for b in sel.pick(
+            rows, rows_by_status(encoded_ids), rows_by_status(encoded_rids), set(branches), NOW, cap
+        )
+    ]
 
 
 def test_picks_highest_priority_first_up_to_the_cap():
@@ -95,7 +105,7 @@ def test_encoded_or_open_pr_bills_are_skipped():
 def test_matrix_entry_uses_the_session_aware_research_id():
     entry = sel.matrix_entry(bill(7, number="HB 12"))
     assert entry == {
-        "bill_id": 7, "state": "GA", "bill_number": "HB 12",
+        "bill_id": 7, "state": "GA", "bill_number": "HB 12", "session_name": "2027_28",
         "research_id": "ga-hb12-2027", "priority": 50, "modelability": 85,
     }
     assert sel.matrix_entry(bill(7, number="HB 12", session="2025_26"))["research_id"] == "ga-hb12"
@@ -130,17 +140,21 @@ class Query:
         return self
 
     def execute(self):
-        if self.db.missing and "auto_encode_status" in self.cols:
-            raise Exception("{'code': 'PGRST204', 'message': 'column auto_encode_status does not exist'}")
+        if self.db.error and "auto_encode_status" in self.cols:
+            raise Exception(self.db.error)
         rows = self.db.rows.get(self.table, [])
         if self.window:
             rows = rows[self.window[0]: self.window[1] + 1]
         return types.SimpleNamespace(data=rows)
 
 
+MISSING_COLUMN = "{'code': 'PGRST204', 'message': 'column auto_encode_status does not exist'}"
+
+
 class FakeDB:
-    def __init__(self, rows, missing=False):
-        self.rows, self.missing, self.updates = rows, missing, []
+    def __init__(self, rows, missing=False, error=None):
+        self.rows, self.updates = rows, []
+        self.error = error or (MISSING_COLUMN if missing else None)
 
     def table(self, name):
         return Query(self, name)
@@ -191,7 +205,6 @@ def test_zero_padded_bill_numbers_count_as_encoded():
     assert sel.why_skipped(padded, set(), {"ga-sb78-2027"}, set(), NOW) == "already encoded"
 
 
-
 def test_read_rows_orders_by_the_priority_as_of_today():
     # Triaged at introduction (46), then passed a chamber: the picks see 56,
     # as the state issues do.
@@ -201,3 +214,233 @@ def test_read_rows_orders_by_the_priority_as_of_today():
     v1 = {**bill(3), "priority_score": None}
     rows = sel.read_rows(FakeDB({"processed_bills": [passed, still, v1]}))
     assert [b["priority_score"] for b in rows] == [56, 46, None]
+
+
+# Item 1: a named bill is matched in its session.
+
+@pytest.mark.parametrize(
+    "value, parsed",
+    [
+        ("GA HB 12", (None, "GA", "HB12", None)),
+        ("ga hb12 2027", (None, "GA", "hb12", 2027)),
+        ("GA HB 12 2027", (None, "GA", "HB12", 2027)),
+        ("GA HB 2027", (None, "GA", "HB2027", None)),  # bill HB 2027, no year
+        ("GA HB 2027 2028", (None, "GA", "HB2027", 2028)),
+        ("123456", (123456, None, None, None)),
+    ],
+)
+def test_parse_bill_arg(value, parsed):
+    assert sel.parse_bill_arg(value) == parsed
+
+
+def test_parse_bill_arg_refuses_a_bare_state():
+    with pytest.raises(ValueError):
+        sel.parse_bill_arg("GA")
+
+
+TWO_SESSIONS = [
+    bill(1, number="HB 12", session="2025_26"),
+    bill(2, number="HB 12", session="2027_28"),
+    bill(3, number="HB 13", session="2027_28"),
+]
+
+
+def test_a_bill_in_two_sessions_needs_a_year_or_bill_id():
+    with pytest.raises(sel.AmbiguousBill) as raised:
+        sel.match_bill(TWO_SESSIONS, "GA HB 12")
+    assert [b["bill_id"] for b in raised.value.matches] == [1, 2]
+    assert [b["bill_id"] for b in sel.match_bill(TWO_SESSIONS, "GA HB 12 2027")] == [2]
+    assert [b["bill_id"] for b in sel.match_bill(TWO_SESSIONS, "GA HB 12 2028")] == [2]
+    assert [b["bill_id"] for b in sel.match_bill(TWO_SESSIONS, "GA HB 12 2025")] == [1]
+    assert sel.match_bill(TWO_SESSIONS, "GA HB 12 2031") == []
+    assert [b["bill_id"] for b in sel.match_bill(TWO_SESSIONS, "1")] == [1]
+    # One session: no year needed; leading zeros and spacing don't matter.
+    assert [b["bill_id"] for b in sel.match_bill(TWO_SESSIONS, "ga hb0013")] == [3]
+
+
+class SelectorDB(FakeDB):
+    """FakeDB whose select("*") of one bill returns that bill's row."""
+
+    def table(self, name):
+        query = super().table(name)
+        if name == "processed_bills":
+            db = self
+
+            class One(type(query)):
+                def eq(self, column, value):
+                    if column == "bill_id":
+                        self.only = value
+                    return self
+
+                def execute(self):
+                    result = super().execute()
+                    if getattr(self, "only", None) is not None:
+                        result.data = [r for r in result.data if r["bill_id"] == self.only]
+                    return result
+
+            return One(db, name)
+        return query
+
+
+def run_main(monkeypatch, tmp_path, rows, research=(), branches=(), *argv):
+    monkeypatch.setattr(sel, "open_review_branches", lambda repo: set(branches))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    db = SelectorDB({"processed_bills": rows, "research": list(research)})
+    code = sel.main(list(argv), supabase=db)
+    output = (tmp_path / "output").read_text() if (tmp_path / "output").exists() else ""
+    return code, output
+
+
+def test_main_lists_an_ambiguous_bill_and_exits_2(monkeypatch, tmp_path, capsys):
+    code, output = run_main(monkeypatch, tmp_path, TWO_SESSIONS, (), (), "--bill", "GA HB 12", "--github-output")
+    assert code == 2
+    printed = capsys.readouterr().out
+    assert "bill_id 1: GA HB 12, session 2025_26" in printed
+    assert "bill_id 2: GA HB 12, session 2027_28" in printed
+    assert output == ""
+
+
+def test_main_picks_the_named_session_and_writes_its_record(monkeypatch, tmp_path):
+    code, output = run_main(
+        monkeypatch, tmp_path, TWO_SESSIONS, (), (),
+        "--bill", "GA HB 12 2027", "--github-output", "--records-dir", str(tmp_path / "encode-in"),
+    )
+    assert code == 0
+    matrix = json.loads(output.split("matrix=")[1].split("\n")[0])
+    assert [(e["bill_id"], e["session_name"], e["research_id"]) for e in matrix] == [
+        (2, "2027_28", "ga-hb12-2027")
+    ]
+    assert sorted(p.name for p in (tmp_path / "encode-in").iterdir()) == ["2.json"]
+    assert json.loads((tmp_path / "encode-in" / "2.json").read_text())["session_name"] == "2027_28"
+
+
+def test_write_records_writes_each_full_row(tmp_path):
+    rows = [{**bill(5), "sponsors": [{"name": "A"}], "official_url": "https://x"}, bill(6)]
+    paths = sel.write_records(SelectorDB({"processed_bills": rows}), rows, tmp_path)
+    assert [p.name for p in paths] == ["5.json", "6.json"]
+    assert json.loads(paths[0].read_text()) == rows[0]
+
+
+# Item 2: a failed run that left its research row in review is retried.
+
+ORPHAN = {"auto_encode_status": "failed", "auto_encode_attempts": 1,
+          "auto_encode_attempted_at": (NOW - timedelta(days=8)).isoformat()}
+
+
+def test_an_orphaned_research_row_is_retried():
+    row = bill(1, number="HB 12", **ORPHAN)
+    assert sel.why_skipped(row, {}, {"ga-hb12-2027": "in_review"}, set(), NOW) is None
+    # Matched by the bill_id the row names, too.
+    assert sel.why_skipped(row, {1: "in_review"}, {}, set(), NOW) is None
+
+
+def test_an_orphaned_row_follows_the_retry_rules():
+    recent = bill(1, number="HB 12", **{**ORPHAN, "auto_encode_attempted_at": (NOW - timedelta(days=2)).isoformat()})
+    assert sel.why_skipped(recent, {}, {"ga-hb12-2027": "in_review"}, set(), NOW) == "failed recently"
+    spent = bill(1, number="HB 12", **{**ORPHAN, "auto_encode_attempts": 2})
+    assert (
+        sel.why_skipped(spent, {}, {"ga-hb12-2027": "in_review"}, set(), NOW)
+        == "orphaned in review, failed too often"
+    )
+
+
+@pytest.mark.parametrize(
+    "extra, research_status, branches",
+    [
+        (ORPHAN, "published", set()),  # merged: published, not orphaned
+        (ORPHAN, "in_review", {"bill/ga-hb12-2027"}),  # its review PR is open
+        ({}, "in_review", set()),  # a row a person made by hand
+        ({**ORPHAN, "auto_encode_status": "pr_opened"}, "in_review", set()),
+    ],
+)
+def test_other_research_rows_still_count_as_encoded(extra, research_status, branches):
+    row = bill(1, number="HB 12", **extra)
+    assert sel.why_skipped(row, {}, {"ga-hb12-2027": research_status}, branches, NOW) == "already encoded"
+
+
+def test_read_research_maps_rows_to_their_status():
+    db = FakeDB({"research": [
+        {"id": "ga-hb12-2027", "legiscan_bill_id": 9, "status": "in_review"},
+        {"id": "ut-sb60", "legiscan_bill_id": None, "status": "published"},
+    ]})
+    assert sel.read_research(db) == (
+        {9: "in_review"},
+        {"ga-hb12-2027": "in_review", "ut-sb60": "published"},
+    )
+
+
+# Item 5: dead and vetoed bills are not picked by the queue.
+
+@pytest.mark.parametrize("status", ["Vetoed", "Dead/Withdrawn", "Failed", " vetoed "])
+def test_dead_or_vetoed_bills_are_skipped(status):
+    row = bill(1, status=status)
+    assert sel.why_skipped(row, {}, {}, set(), NOW) == "dead or vetoed"
+    assert picks([row, bill(2, status="Passed One Chamber")]) == [2]
+    # A manual run on one named bill may still pick it.
+    assert sel.why_skipped(row, {}, {}, set(), NOW, strict=False) is None
+
+
+# Smaller items.
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MISSING_COLUMN,
+        "{'code': '42703', 'message': 'column processed_bills.triage_version does not exist'}",
+        "column auto_encode_attempts does not exist",
+    ],
+)
+def test_missing_columns_are_reported_as_missing_migrations(error):
+    with pytest.raises(sel.MissingColumns):
+        sel.read_rows(FakeDB({"processed_bills": []}, error=error))
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["{'code': 'PGRST301', 'message': 'JWT expired'}", "{'code': 'PGRST116', 'message': 'no rows'}"],
+)
+def test_other_errors_are_not_reported_as_missing_migrations(error):
+    with pytest.raises(Exception, match=error.split("'")[3]) as raised:
+        sel.read_rows(FakeDB({"processed_bills": []}, error=error))
+    assert not isinstance(raised.value, sel.MissingColumns)
+
+
+def test_the_review_pr_check_ignores_leading_zeros():
+    padded = bill(1, number="SB00078")
+    assert sel.why_skipped(padded, {}, {}, {"bill/ga-sb78-2027"}, NOW) == "review PR open"
+    plain = bill(2, number="SB 78")
+    assert sel.why_skipped(plain, {}, {}, {"bill/ga-sb0078-2027"}, NOW) == "review PR open"
+    assert sel.why_skipped(plain, {}, {}, {"bill/ga-sb780-2027"}, NOW) is None
+
+
+def test_companions_count_toward_the_priority():
+    signals = {"breadth": "targeted", "fiscal_size": "medium", "stage_points": 6}
+    title = "An act relating to the earned income tax credit"
+    house = {**bill(1, number="HB 5"), "title": title, "status": "Introduced", "priority_signals": signals}
+    senate = {**bill(2, number="SB 7"), "title": title, "status": "Introduced", "priority_signals": signals}
+    alone = {**bill(3, number="HB 9"), "title": "Another title entirely, long enough", "status": "Introduced",
+             "priority_signals": signals}
+    rows = sel.read_rows(FakeDB({"processed_bills": [house, senate, alone]}))
+    assert [b["priority_score"] for b in rows] == [51, 51, 46]
+
+
+def test_not_run_records_nothing(tmp_path, monkeypatch):
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps({"outcome": "not_run"}))
+    db = FakeDB({"processed_bills": [{"auto_encode_attempts": 1}]})
+    assert sel.record(db, 7, str(path), "https://run", NOW) == "not_run"
+    assert db.updates == []
+    assert sel.main(["--record", "--bill-id", "7", "--outcome-file", str(path)], supabase=db) == 0
+    assert db.updates == []
+
+
+def test_ready_means_the_publish_did_not_finish(tmp_path):
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps({"outcome": "ready"}))
+    db = FakeDB({"processed_bills": [{"auto_encode_attempts": 0}]})
+    assert sel.record(db, 7, str(path), "", NOW) == "failed"
+    assert db.updates[0]["auto_encode_attempts"] == 1
+
+
+def test_the_record_step_reads_the_publish_result_by_default():
+    assert sel.DEFAULT_OUTCOME_FILE == "encode-out/result.json"

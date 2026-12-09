@@ -5,7 +5,7 @@
 -- bill can't be retried every day.
 
 ALTER TABLE processed_bills
-    ADD COLUMN IF NOT EXISTS auto_encode_status TEXT,          -- queued | pr_opened | structural | not_modelable | failed
+    ADD COLUMN IF NOT EXISTS auto_encode_status TEXT,          -- pr_opened | structural | not_modelable | failed
     ADD COLUMN IF NOT EXISTS auto_encode_attempts INTEGER DEFAULT 0,
     ADD COLUMN IF NOT EXISTS auto_encode_attempted_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS auto_encode_run_url TEXT,         -- the GitHub Actions run
