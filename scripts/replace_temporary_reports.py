@@ -127,7 +127,9 @@ def replace_bill(api, supabase, reform_id: str, owner: str, apply: bool) -> bool
         except BaseException:
             # Whatever stopped it (an interrupt included): a second run would
             # save another team report for the bill.
-            delete_unlinked_report(api, team_report, prefix=f"{reform_id}: ")
+            delete_unlinked_report(
+                api, supabase, reform_id, team_report, prefix=f"{reform_id}: "
+            )
             raise
     deleted = sum(
         api.delete_user_report(COUNTRY, item["id"], owner=owner)

@@ -76,7 +76,9 @@ on:
 
 # One run at a time, so a score run and replace-temporary-reports never both
 # save a team report for the same bill. GitHub keeps one waiting run: a run
-# started while another waits cancels the waiting one.
+# started while another waits cancels the waiting one. Runs started elsewhere
+# aren't covered: run no local /encode-bill --write while
+# replace-temporary-reports runs.
 concurrency:
   group: score-via-api
   cancel-in-progress: false

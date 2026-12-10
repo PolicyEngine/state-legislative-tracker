@@ -50,7 +50,7 @@ follows, so they run against API v1 production only.
 
 Needs PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (scripts/public_api.py):
 a server client whose token carries the team_reports:write permission
-before --write or --save-report. --reform-id, --write and --delete-report
+for --write, --save-report and --delete-report. --reform-id, --write and --delete-report
 also need SUPABASE_URL and SUPABASE_KEY. They can be set in .env.local or
 .env. A reform that names a built-in policyengine-us reform (_use_reform)
 has no Public API form and is refused: score it with compute_impacts.py.
@@ -686,11 +686,30 @@ def write(supabase, record: dict, scored: dict) -> None:
     )
 
 
-def delete_unlinked_report(api, report_uuid: str, prefix: str = "  ") -> None:
-    """Delete a team report just saved for a bill whose link to it couldn't
-    be stored. API v1 lists no client's team reports, so one the bill doesn't
-    link to could never be found again. A failure here is printed, not
-    raised, so the caller's own error stays the one reported."""
+def delete_unlinked_report(
+    api, supabase, reform_id: str, report_uuid: str, prefix: str = "  "
+) -> None:
+    """Delete a team report just saved for a bill whose link to it may not
+    have been stored. API v1 lists no client's team reports, so one the bill
+    doesn't link to could never be found again.
+
+    A link update can commit and still raise in the client (a connection
+    dropped while the answer is read), so the bill's link is read again
+    first. The team report stays when the bill links to it, or when the link
+    can't be read: a team report no bill links to is only clutter, but a link
+    to a deleted one opens nothing. Nothing here raises, so the caller's own
+    error stays the one reported."""
+    try:
+        linked = saved_report_id(supabase, reform_id)
+    except Exception as error:
+        print(
+            f"{prefix}kept team report {report_uuid}: couldn't read whether the "
+            f"bill links to it ({error})"
+        )
+        return
+    if linked == report_uuid:
+        print(f"{prefix}kept team report {report_uuid}: the bill links to it")
+        return
     try:
         deleted = api.delete_team_report(COUNTRY, report_uuid)
     except Exception as error:
@@ -831,6 +850,9 @@ def main(argv=None) -> int:
         f"Scoring {reform['id']} ({reform['state'].upper()}) through the Public API, {years[0]}-{years[-1]}"
     )
     scored = score(api, reform, years)
+    # Before the team report is saved, since it may read current law from
+    # policyengine-us: the team report has no link until write() stores it.
+    baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
     # A team report this --write run saved, until the bill links to it.
     unlinked = None
     if args.write or args.save_report:
@@ -848,9 +870,6 @@ def main(argv=None) -> int:
             "only scores"
         )
     try:
-        baseline_params = reform.get("_stored_baseline_params") or baseline_values(
-            reform
-        )
         record = record_for(
             reform,
             scored,
@@ -870,7 +889,7 @@ def main(argv=None) -> int:
         # Whatever stopped the run (an interrupt included), a team report the
         # bill doesn't link to could never be found again.
         if unlinked:
-            delete_unlinked_report(api, unlinked)
+            delete_unlinked_report(api, supabase, reform["id"], unlinked)
         raise
     if args.write:
         print("  saved to reform_impacts")
