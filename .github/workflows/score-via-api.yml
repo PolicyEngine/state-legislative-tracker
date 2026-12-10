@@ -1,0 +1,190 @@
+name: Score via API v1
+
+# Started by hand. One of:
+#
+# - score: score a bill through API v1 (scripts/score_via_api.py). With
+#   save_report on production this is --write: the bill's team report is
+#   saved (or pointed at the new numbers) and reform_impacts and the bill's
+#   report link are written to Supabase. With save_report on staging this is
+#   --save-report: a team report is saved on API v1 staging and its ID
+#   printed, and nothing is written to Supabase.
+# - delete-report: delete a bill's team report and clear its link
+#   (production only).
+# - replace-temporary-reports: the one-off move of each bill from its
+#   temporary user-report association to a team report
+#   (scripts/replace_temporary_reports.py; production only). A dry run
+#   unless apply is set.
+#
+# Each API v1 environment has its own server credential, a client whose
+# token carries team_reports:write: the repository secrets
+# PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET for production, and
+# PUBLIC_API_STAGING_CLIENT_ID and PUBLIC_API_STAGING_CLIENT_SECRET for
+# staging. The staging URL, Auth0 tenant and audience are the ones
+# scripts/public_api.py documents; on production the scripts' defaults apply.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'score, delete-report, or replace-temporary-reports (the one-off move to team reports)'
+        required: true
+        default: score
+        type: choice
+        options:
+          - score
+          - delete-report
+          - replace-temporary-reports
+      api_environment:
+        description: 'API v1 production, or staging (score only; never writes to Supabase)'
+        required: true
+        default: production
+        type: choice
+        options:
+          - production
+          - staging
+      reform_id:
+        description: 'score and delete-report: the bill, as stored in Supabase (research.id, [a-z0-9-])'
+        required: false
+        default: ''
+        type: string
+      year:
+        description: 'score: the analysis year (default: the reform''s first year)'
+        required: false
+        default: ''
+        type: string
+      multi_year:
+        description: 'score: store each year in model_notes.impacts_by_year'
+        required: false
+        default: false
+        type: boolean
+      through:
+        description: 'score, with multi_year: score every year through this one'
+        required: false
+        default: ''
+        type: string
+      save_report:
+        description: 'score: save a team report. Production: --write (the bill''s report, reform_impacts and its link). Staging: --save-report (prints the team report''s ID; no Supabase write)'
+        required: false
+        default: false
+        type: boolean
+      apply:
+        description: 'replace-temporary-reports: make the changes (without it, a dry run)'
+        required: false
+        default: false
+        type: boolean
+
+# One run per bill (or per action without a bill) at a time, so two runs
+# never both save a team report for the same bill.
+concurrency:
+  group: score-via-api-${{ inputs.reform_id || inputs.action }}
+  cancel-in-progress: false
+
+jobs:
+  score-via-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180  # each year's economy run is polled for up to an hour
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Check inputs
+        env:
+          ACTION: ${{ inputs.action }}
+          API_ENVIRONMENT: ${{ inputs.api_environment }}
+          REFORM_ID: ${{ inputs.reform_id }}
+          YEAR: ${{ inputs.year }}
+          MULTI_YEAR: ${{ inputs.multi_year }}
+          THROUGH: ${{ inputs.through }}
+          SAVE_REPORT: ${{ inputs.save_report }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          if [ "$API_ENVIRONMENT" = staging ] && [ "$ACTION" != score ]; then
+            fail "$ACTION runs against API v1 production only"
+          fi
+          case "$ACTION" in
+            score | delete-report)
+              [[ "$REFORM_ID" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+                || fail "reform_id must match ^[a-z0-9][a-z0-9-]*\$"
+              ;;
+            *)
+              [ -z "$REFORM_ID" ] || fail "$ACTION takes no reform_id"
+              ;;
+          esac
+          if [ "$ACTION" != score ]; then
+            if [ -n "$YEAR" ] || [ -n "$THROUGH" ] || [ "$MULTI_YEAR" = true ] \
+              || [ "$SAVE_REPORT" = true ]; then
+              fail "year, multi_year, through and save_report are for score only"
+            fi
+          fi
+          if [ "$ACTION" != replace-temporary-reports ] && [ "$APPLY" = true ]; then
+            fail "apply is for replace-temporary-reports only"
+          fi
+          for value in "$YEAR" "$THROUGH"; do
+            [ -z "$value" ] || [[ "$value" =~ ^[0-9]{4}$ ]] \
+              || fail "year and through must be four-digit years"
+          done
+
+      - name: Install dependencies
+        env:
+          ACTION: ${{ inputs.action }}
+        run: |
+          pip install requests supabase python-dotenv
+          # Scoring reads current law from policyengine-us for a bill with
+          # no stored baseline_params (score_via_api.baseline_values).
+          if [ "$ACTION" = score ]; then
+            pip install numpy pyyaml policyengine-us
+          fi
+
+      - name: Run
+        env:
+          PUBLIC_API_CLIENT_ID: ${{ secrets[inputs.api_environment == 'staging' && 'PUBLIC_API_STAGING_CLIENT_ID' || 'PUBLIC_API_CLIENT_ID'] }}
+          PUBLIC_API_CLIENT_SECRET: ${{ secrets[inputs.api_environment == 'staging' && 'PUBLIC_API_STAGING_CLIENT_SECRET' || 'PUBLIC_API_CLIENT_SECRET'] }}
+          PUBLIC_API_URL: ${{ inputs.api_environment == 'staging' && 'https://staging-api.policyengine.org' || '' }}
+          PUBLIC_API_AUTH0_DOMAIN: ${{ inputs.api_environment == 'staging' && 'policyengine-api-staging.uk.auth0.com' || '' }}
+          PUBLIC_API_AUDIENCE: ${{ inputs.api_environment == 'staging' && 'https://staging-api.policyengine.org/' || '' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          ACTION: ${{ inputs.action }}
+          API_ENVIRONMENT: ${{ inputs.api_environment }}
+          REFORM_ID: ${{ inputs.reform_id }}
+          YEAR: ${{ inputs.year }}
+          MULTI_YEAR: ${{ inputs.multi_year }}
+          THROUGH: ${{ inputs.through }}
+          SAVE_REPORT: ${{ inputs.save_report }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          set -euo pipefail
+          case "$ACTION" in
+            score)
+              args=(--reform-id "$REFORM_ID")
+              if [ -n "$YEAR" ]; then args+=(--year "$YEAR"); fi
+              if [ "$MULTI_YEAR" = true ]; then args+=(--multi-year); fi
+              if [ -n "$THROUGH" ]; then args+=(--through "$THROUGH"); fi
+              if [ "$SAVE_REPORT" = true ]; then
+                if [ "$API_ENVIRONMENT" = production ]; then
+                  args+=(--write)
+                else
+                  args+=(--save-report)
+                fi
+              fi
+              python scripts/score_via_api.py "${args[@]}"
+              ;;
+            delete-report)
+              python scripts/score_via_api.py --reform-id "$REFORM_ID" --delete-report
+              ;;
+            replace-temporary-reports)
+              if [ "$APPLY" = true ]; then
+                python scripts/replace_temporary_reports.py --apply
+              else
+                python scripts/replace_temporary_reports.py
+              fi
+              ;;
+          esac
