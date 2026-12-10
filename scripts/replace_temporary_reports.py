@@ -124,8 +124,9 @@ def replace_bill(api, supabase, reform_id: str, owner: str, apply: bool) -> bool
             store_report_link(
                 supabase, reform_id, team_report, api.report_url(COUNTRY, team_report)
             )
-        except Exception:
-            # A second run would save another team report for the bill.
+        except BaseException:
+            # Whatever stopped it (an interrupt included): a second run would
+            # save another team report for the bill.
             delete_unlinked_report(api, team_report, prefix=f"{reform_id}: ")
             raise
     deleted = sum(
@@ -171,8 +172,8 @@ def main(argv=None) -> int:
         rows = (
             supabase.table(OWNERS_TABLE).select("reform_id, owner_uuid").execute().data
         )
-    except Exception as e:
-        if not _missing_table(e):
+    except Exception as error:
+        if not _missing_table(error):
             raise
         print(f"{OWNERS_TABLE} doesn't exist: nothing to replace")
         return 0
@@ -185,8 +186,8 @@ def main(argv=None) -> int:
         reform_id, owner = row["reform_id"], str(row["owner_uuid"])
         try:
             moved = replace_bill(api, supabase, reform_id, owner, args.apply)
-        except Exception as e:
-            print(f"{reform_id}: failed: {_without_owner(str(e), owner)}")
+        except Exception as error:
+            print(f"{reform_id}: failed: {_without_owner(str(error), owner)}")
             moved = False
         left += not moved
     if not args.apply:

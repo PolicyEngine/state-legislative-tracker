@@ -391,8 +391,8 @@ def save_report(api, scored: dict, *, existing: str | None = None, log=print) ->
                 f"  pointed the bill's team report {report_uuid} at report "
                 f"{report_id} ({year})"
             )
-        except PublicAPIError as e:
-            if e.status != 404:
+        except PublicAPIError as error:
+            if error.status != 404:
                 raise
             log(
                 f"  the bill's report {existing} isn't a team report of this client "
@@ -657,8 +657,8 @@ def store_report_link(
     research = {"app_report_id": report_uuid, "app_report_url": report_url}
     try:
         supabase.table("research").update(research).eq("id", reform_id).execute()
-    except Exception as e:
-        if not _missing_column(e):
+    except Exception as error:
+        if not _missing_column(error):
             raise
         if "research" not in _MISSING_WARNED:
             _MISSING_WARNED.add("research")
@@ -692,14 +692,22 @@ def delete_unlinked_report(api, report_uuid: str, prefix: str = "  ") -> None:
     link to could never be found again. A failure here is printed, not
     raised, so the caller's own error stays the one reported."""
     try:
-        api.delete_team_report(COUNTRY, report_uuid)
-    except Exception as e:
+        deleted = api.delete_team_report(COUNTRY, report_uuid)
+    except Exception as error:
         print(
             f"{prefix}couldn't delete team report {report_uuid}, which the bill "
-            f"doesn't link to: {e}"
+            f"doesn't link to: {error}"
         )
         return
-    print(f"{prefix}deleted team report {report_uuid}: the bill's link wasn't stored")
+    if deleted:
+        print(
+            f"{prefix}deleted team report {report_uuid}: the bill's link wasn't stored"
+        )
+    else:
+        print(
+            f"{prefix}team report {report_uuid}, which the bill doesn't link to, "
+            "is already gone"
+        )
 
 
 def delete_report(api, supabase, reform_id: str) -> None:
@@ -857,11 +865,15 @@ def main(argv=None) -> int:
         print(f"  revenue change {_amount(revenue)} ({years[-1]}){report}")
         if args.write:
             write(supabase, record, scored)
-            print("  saved to reform_impacts")
-    except Exception:
+            unlinked = None
+    except BaseException:
+        # Whatever stopped the run (an interrupt included), a team report the
+        # bill doesn't link to could never be found again.
         if unlinked:
             delete_unlinked_report(api, unlinked)
         raise
+    if args.write:
+        print("  saved to reform_impacts")
 
     # After the bill's link is stored, so a bad path can't leave a team
     # report unlinked.

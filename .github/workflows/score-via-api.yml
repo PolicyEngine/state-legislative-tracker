@@ -19,8 +19,10 @@ name: Score via API v1
 # token carries team_reports:write: the repository secrets
 # PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET for production, and
 # PUBLIC_API_STAGING_CLIENT_ID and PUBLIC_API_STAGING_CLIENT_SECRET for
-# staging. The staging URL, Auth0 tenant and audience are the ones
-# scripts/public_api.py documents; on production the scripts' defaults apply.
+# staging. The staging URL and Auth0 tenant are the ones
+# scripts/public_api.py documents, and the audience is the staging URL with a
+# trailing slash (API v1's docs/migration/cloud-run-operations.md); on
+# production the scripts' defaults apply.
 on:
   workflow_dispatch:
     inputs:
