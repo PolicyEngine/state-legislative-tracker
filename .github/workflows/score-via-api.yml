@@ -72,10 +72,11 @@ on:
         default: false
         type: boolean
 
-# One run per bill (or per action without a bill) at a time, so two runs
-# never both save a team report for the same bill.
+# One run at a time, so a score run and replace-temporary-reports never both
+# save a team report for the same bill. GitHub keeps one waiting run: a run
+# started while another waits cancels the waiting one.
 concurrency:
-  group: score-via-api-${{ inputs.reform_id || inputs.action }}
+  group: score-via-api
   cancel-in-progress: false
 
 jobs:

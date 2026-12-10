@@ -686,6 +686,22 @@ def write(supabase, record: dict, scored: dict) -> None:
     )
 
 
+def delete_unlinked_report(api, report_uuid: str, prefix: str = "  ") -> None:
+    """Delete a team report just saved for a bill whose link to it couldn't
+    be stored. API v1 lists no client's team reports, so one the bill doesn't
+    link to could never be found again. A failure here is printed, not
+    raised, so the caller's own error stays the one reported."""
+    try:
+        api.delete_team_report(COUNTRY, report_uuid)
+    except Exception as e:
+        print(
+            f"{prefix}couldn't delete team report {report_uuid}, which the bill "
+            f"doesn't link to: {e}"
+        )
+        return
+    print(f"{prefix}deleted team report {report_uuid}: the bill's link wasn't stored")
+
+
 def delete_report(api, supabase, reform_id: str) -> None:
     """Delete the bill's team report and clear its link. A link API v1 no
     longer holds as this client's team report is cleared too."""
@@ -807,8 +823,12 @@ def main(argv=None) -> int:
         f"Scoring {reform['id']} ({reform['state'].upper()}) through the Public API, {years[0]}-{years[-1]}"
     )
     scored = score(api, reform, years)
+    # A team report this --write run saved, until the bill links to it.
+    unlinked = None
     if args.write or args.save_report:
         scored.update(save_report(api, scored, existing=existing))
+        if args.write and scored["app_report_id"] != existing:
+            unlinked = scored["app_report_id"]
         if not scored["app_report_url"]:
             print(
                 "  not API v1 production: App v3 at policyengine.org can't open "
@@ -819,14 +839,32 @@ def main(argv=None) -> int:
             "  no App v3 report saved: without --write or --save-report the run "
             "only scores"
         )
-    baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
-    record = record_for(
-        reform, scored, baseline_params, args.multi_year, reform.get("_stored_notes")
-    )
-    revenue = record["budgetary_impact"]["stateRevenueImpact"]
-    report = f"; report {scored['app_report_url']}" if scored["app_report_url"] else ""
-    print(f"  revenue change {_amount(revenue)} ({years[-1]}){report}")
+    try:
+        baseline_params = reform.get("_stored_baseline_params") or baseline_values(
+            reform
+        )
+        record = record_for(
+            reform,
+            scored,
+            baseline_params,
+            args.multi_year,
+            reform.get("_stored_notes"),
+        )
+        revenue = record["budgetary_impact"]["stateRevenueImpact"]
+        report = (
+            f"; report {scored['app_report_url']}" if scored["app_report_url"] else ""
+        )
+        print(f"  revenue change {_amount(revenue)} ({years[-1]}){report}")
+        if args.write:
+            write(supabase, record, scored)
+            print("  saved to reform_impacts")
+    except Exception:
+        if unlinked:
+            delete_unlinked_report(api, unlinked)
+        raise
 
+    # After the bill's link is stored, so a bad path can't leave a team
+    # report unlinked.
     if args.output:
         Path(args.output).write_text(
             json.dumps(
@@ -840,9 +878,6 @@ def main(argv=None) -> int:
             )
         )
         print(f"  wrote {args.output}")
-    if args.write:
-        write(supabase, record, scored)
-        print("  saved to reform_impacts")
     return 0
 
 

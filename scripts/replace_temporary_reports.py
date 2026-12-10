@@ -22,7 +22,8 @@ the tracker's own server client. For each bill with an owner row this script:
 4. deletes the owner row.
 
 A run that stops part-way can be run again: a bill whose link is already a
-team report gets no second one. Without --apply it changes nothing and prints
+team report gets no second one, and a team report whose link couldn't be
+stored is deleted at once. Without --apply it changes nothing and prints
 what it would do. It never prints an owner: they are scrubbed from every
 error, and a bill that fails is reported and left for the next run while the
 others go on.
@@ -52,7 +53,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from public_api import PublicAPI, load_env  # noqa: E402
-from score_via_api import COUNTRY, saved_report_id, store_report_link  # noqa: E402
+from score_via_api import (  # noqa: E402
+    COUNTRY,
+    delete_unlinked_report,
+    saved_report_id,
+    store_report_link,
+)
 
 OWNERS_TABLE = "app_report_owners"
 
@@ -114,9 +120,14 @@ def replace_bill(api, supabase, reform_id: str, owner: str, apply: bool) -> bool
             f"{reform_id}: team report {team_report} replaces the temporary "
             f"association {link} (API v1 report {linked['legacy_report_id']})"
         )
-        store_report_link(
-            supabase, reform_id, team_report, api.report_url(COUNTRY, team_report)
-        )
+        try:
+            store_report_link(
+                supabase, reform_id, team_report, api.report_url(COUNTRY, team_report)
+            )
+        except Exception:
+            # A second run would save another team report for the bill.
+            delete_unlinked_report(api, team_report, prefix=f"{reform_id}: ")
+            raise
     deleted = sum(
         api.delete_user_report(COUNTRY, item["id"], owner=owner)
         for item in associations
