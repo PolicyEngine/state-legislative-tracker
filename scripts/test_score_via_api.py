@@ -4,6 +4,7 @@ compare_estimates.py). Everything is mocked: no network, no credential.
     uv run --with pytest --with requests --with pyyaml pytest scripts/test_score_via_api.py
 """
 
+import builtins
 import copy
 import inspect
 import json
@@ -1304,6 +1305,42 @@ def test_a_write_that_stores_no_link_keeps_the_bills_own_team_report(monkeypatch
     assert ("repointed", EXISTING_UUID, 601) in api.calls
     assert not any(call[0] == "deleted" for call in api.calls)
     assert db.research_report == EXISTING_UUID
+
+
+def test_an_interrupted_write_deletes_its_new_team_report(monkeypatch):
+    def interrupt_the_upsert(op):
+        return KeyboardInterrupt() if op[0] == "upsert" else None
+
+    api, db = FakeAPI(), BillDB(error=interrupt_the_upsert)
+    _cli(monkeypatch, api, db)
+    with pytest.raises(KeyboardInterrupt):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert api.calls[-1] == ("deleted", SAVED_UUID)
+
+
+def test_a_failure_after_the_link_is_stored_keeps_the_team_report(monkeypatch):
+    real_print = builtins.print
+
+    def broken_pipe(*args, **kwargs):
+        if args and "saved to reform_impacts" in str(args[0]):
+            raise BrokenPipeError
+        real_print(*args, **kwargs)
+
+    api, db = FakeAPI(), BillDB()
+    _cli(monkeypatch, api, db)
+    monkeypatch.setattr(builtins, "print", broken_pipe)
+    with pytest.raises(BrokenPipeError):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert db.research_report == SAVED_UUID
+    assert not any(call[0] == "deleted" for call in api.calls)
+
+
+def test_an_unlinked_team_report_already_gone_is_not_reported_deleted(capsys):
+    api = FakeAPI(gone=True)
+    sv.delete_unlinked_report(api, SAVED_UUID)
+    printed = capsys.readouterr().out
+    assert f"deleted team report {SAVED_UUID}" not in printed
+    assert SAVED_UUID in printed
 
 
 def test_a_write_stores_the_link_before_writing_output(monkeypatch, tmp_path):

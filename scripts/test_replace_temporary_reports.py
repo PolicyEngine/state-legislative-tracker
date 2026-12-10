@@ -314,6 +314,28 @@ def test_a_team_report_whose_link_isnt_stored_is_deleted(monkeypatch, capsys):
     assert f"deleted team report {NEW_TEAM}" in printed
 
 
+def test_an_interrupted_link_deletes_the_new_team_report(monkeypatch, capsys):
+    replace = _replace_module()
+    api, database = _two_bills()
+
+    def interrupt_the_link(table, op):
+        if table == "research" and op[0] == "update":
+            return KeyboardInterrupt()
+        return None
+
+    database.error = interrupt_the_link
+    try:
+        _run(replace, monkeypatch, api, database, ["--apply"])
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("the interrupt should stop the run")
+    # Otherwise the next --apply saves a second team report for the bill.
+    assert ("delete team", NEW_TEAM) in api.calls
+    assert database.owners["ga-hb12-2027"] == OWNER_A
+    _never_shows_an_owner(capsys)
+
+
 def test_a_database_error_never_shows_the_owner(monkeypatch, capsys):
     replace = _replace_module()
     api, database = _two_bills()
