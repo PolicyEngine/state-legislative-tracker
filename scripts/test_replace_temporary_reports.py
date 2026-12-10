@@ -336,6 +336,37 @@ def test_an_interrupted_link_deletes_the_new_team_report(monkeypatch, capsys):
     _never_shows_an_owner(capsys)
 
 
+class LinkCommitsThenRaises(Database):
+    """The research update commits, then the client raises."""
+
+    def table(self, name):
+        query = super().table(name)
+        if name == "research":
+            execute = query.execute
+
+            def commit_then_raise():
+                result = execute()
+                if query.op[0] == "update":
+                    raise ConnectionError("connection reset reading the response")
+                return result
+
+            query.execute = commit_then_raise
+        return query
+
+
+def test_a_link_stored_before_the_failure_keeps_its_team_report(monkeypatch, capsys):
+    replace = _replace_module()
+    api, two_bills = _two_bills()
+    database = LinkCommitsThenRaises(two_bills.owners, two_bills.links)
+    assert _run(replace, monkeypatch, api, database, ["--apply"]) == 1
+    # The bill links to the new team report, so deleting it would leave the
+    # link opening nothing.
+    assert database.links["ga-hb12-2027"] == NEW_TEAM
+    assert ("delete team", NEW_TEAM) not in api.calls
+    printed = _never_shows_an_owner(capsys)
+    assert f"kept team report {NEW_TEAM}" in printed
+
+
 def test_a_database_error_never_shows_the_owner(monkeypatch, capsys):
     replace = _replace_module()
     api, database = _two_bills()

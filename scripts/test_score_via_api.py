@@ -1335,12 +1335,60 @@ def test_a_failure_after_the_link_is_stored_keeps_the_team_report(monkeypatch):
     assert not any(call[0] == "deleted" for call in api.calls)
 
 
+def _delete_unlinked(api, db, report_uuid):
+    """delete_unlinked_report as main calls it, for the bill ga-hb12-2027."""
+    parameters = inspect.signature(sv.delete_unlinked_report).parameters
+    assert "supabase" in parameters, "the clean-up doesn't read the bill's link"
+    sv.delete_unlinked_report(api, db, "ga-hb12-2027", report_uuid)
+
+
 def test_an_unlinked_team_report_already_gone_is_not_reported_deleted(capsys):
     api = FakeAPI(gone=True)
-    sv.delete_unlinked_report(api, SAVED_UUID)
+    _delete_unlinked(api, BillDB(), SAVED_UUID)
     printed = capsys.readouterr().out
     assert f"deleted team report {SAVED_UUID}" not in printed
     assert SAVED_UUID in printed
+
+
+class LinkCommitsThenRaises(BillDB):
+    """The research update commits, then the client raises, as on a
+    connection dropped while the answer is read."""
+
+    def table(self, name):
+        query = super().table(name)
+        if name == "research":
+            execute = query.execute
+
+            def commit_then_raise():
+                result = execute()
+                if query.op[0] == "update":
+                    raise ConnectionError("connection reset reading the response")
+                return result
+
+            query.execute = commit_then_raise
+        return query
+
+
+def test_a_link_stored_before_the_failure_keeps_its_team_report(monkeypatch, capsys):
+    api, db = FakeAPI(), LinkCommitsThenRaises()
+    _cli(monkeypatch, api, db)
+    with pytest.raises(ConnectionError):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert db.research_report == SAVED_UUID
+    assert not any(call[0] == "deleted" for call in api.calls)
+    assert f"kept team report {SAVED_UUID}" in capsys.readouterr().out
+
+
+def test_a_clean_up_that_cant_read_the_link_keeps_the_team_report(capsys):
+    def refuse_reads(op):
+        if op[0] == "select":
+            return ConnectionError("connection refused")
+        return None
+
+    api = FakeAPI()
+    _delete_unlinked(api, BillDB(error=refuse_reads), SAVED_UUID)
+    assert api.calls == []
+    assert f"kept team report {SAVED_UUID}" in capsys.readouterr().out
 
 
 def test_a_write_stores_the_link_before_writing_output(monkeypatch, tmp_path):
