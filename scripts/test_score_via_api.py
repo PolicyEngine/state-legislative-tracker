@@ -1027,7 +1027,9 @@ def test_a_link_that_isnt_this_clients_team_report_gets_a_new_one():
     )
 
 
-@pytest.mark.parametrize("status", [409, 500])
+# 400: after API v1 moves report outputs to API v2, a moved team report
+# refuses another API v1 report.
+@pytest.mark.parametrize("status", [400, 409, 500])
 def test_any_other_repoint_failure_stops_the_run(status):
     api = FakeAPI(repoint_error=status)
     scored = sv.score(api, REFORM, [2027], **QUIET)
@@ -1273,6 +1275,49 @@ def test_a_write_run_saves_a_team_report_and_keeps_no_owner(
     assert db.research_url == f"https://policyengine.org/us/report/{SAVED_UUID}"
     assert json.loads(out_file.read_text())["app_report_id"] == SAVED_UUID
     assert not any(table == "app_report_owners" for table, *_ in db.log)
+
+
+def _refuse_upsert(op):
+    if op[0] == "upsert":
+        return Exception("{'code': '57014', 'message': 'canceling statement'}")
+    return None
+
+
+def test_a_write_that_stores_no_link_deletes_its_new_team_report(monkeypatch, capsys):
+    # API v1 has no listing of a client's team reports: one the bill doesn't
+    # link to could never be found again.
+    api, db = FakeAPI(), BillDB(error=_refuse_upsert)
+    _cli(monkeypatch, api, db)
+    with pytest.raises(Exception, match="57014"):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert api.calls[-1] == ("deleted", SAVED_UUID)
+    assert db.research_report is None
+    assert f"deleted team report {SAVED_UUID}" in capsys.readouterr().out
+
+
+def test_a_write_that_stores_no_link_keeps_the_bills_own_team_report(monkeypatch):
+    api, db = FakeAPI(), BillDB(error=_refuse_upsert)
+    db.research_report = EXISTING_UUID
+    _cli(monkeypatch, api, db)
+    with pytest.raises(Exception, match="57014"):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert ("repointed", EXISTING_UUID, 601) in api.calls
+    assert not any(call[0] == "deleted" for call in api.calls)
+    assert db.research_report == EXISTING_UUID
+
+
+def test_a_write_stores_the_link_before_writing_output(monkeypatch, tmp_path):
+    api, db = FakeAPI(), BillDB()
+    _cli(monkeypatch, api, db)
+    out = tmp_path / "missing" / "out.json"
+    args = [
+        "--reform-id", "ga-hb12-2027", "--year", "2027", "--write",
+        "--output", str(out),
+    ]  # fmt: skip
+    with pytest.raises(FileNotFoundError):
+        _run(args)
+    assert db.research_report == SAVED_UUID
+    assert not any(call[0] == "deleted" for call in api.calls)
 
 
 def test_a_rerun_with_write_keeps_the_bills_team_report(monkeypatch):

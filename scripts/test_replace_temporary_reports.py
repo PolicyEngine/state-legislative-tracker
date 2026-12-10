@@ -96,6 +96,10 @@ class TemporaryAPI:
         self.calls.append(("team", legacy_report_id, name, description, source_note))
         return NEW_TEAM
 
+    def delete_team_report(self, country, report_uuid):
+        self.calls.append(("delete team", report_uuid))
+        return True
+
     report_url = staticmethod(pa.PublicAPI.report_url)
 
 
@@ -285,6 +289,48 @@ def test_a_failing_bill_never_shows_its_owner_and_the_others_still_move(
     assert _run(replace, monkeypatch, api, database, ["--apply"]) == 1
     assert database.owners == {"ok-sb2156": OWNER_B}
     assert database.links["ga-hb12-2027"] == NEW_TEAM
+    printed = _never_shows_an_owner(capsys)
+    assert "ok-sb2156: failed" in printed and "<owner>" in printed
+
+
+def test_a_team_report_whose_link_isnt_stored_is_deleted(monkeypatch, capsys):
+    replace = _replace_module()
+    api, database = _two_bills()
+
+    def refuse_the_link(table, op):
+        if table == "research" and op[0] == "update":
+            return Exception("{'code': '57014', 'message': 'canceling statement'}")
+        return None
+
+    database.error = refuse_the_link
+    assert _run(replace, monkeypatch, api, database, ["--apply"]) == 1
+    # A second run would save another: API v1 lists no client's team reports.
+    assert ("delete team", NEW_TEAM) in api.calls
+    assert database.links["ga-hb12-2027"] == TEMPORARY_A
+    assert database.owners["ga-hb12-2027"] == OWNER_A
+    assert not any(call[0] == "delete" and call[2] == OWNER_A for call in api.calls)
+    printed = _never_shows_an_owner(capsys)
+    assert "ga-hb12-2027: failed" in printed
+    assert f"deleted team report {NEW_TEAM}" in printed
+
+
+def test_a_database_error_never_shows_the_owner(monkeypatch, capsys):
+    replace = _replace_module()
+    api, database = _two_bills()
+
+    deletes = []
+
+    def refuse_the_owner_row(table, op):
+        # Bill A's owner row goes; bill B's is refused, naming its owner.
+        if table == OWNERS and op[0] == "delete":
+            deletes.append(op)
+            if len(deletes) == 2:
+                return Exception(f"row (ok-sb2156, {OWNER_B}) is locked")
+        return None
+
+    database.error = refuse_the_owner_row
+    assert _run(replace, monkeypatch, api, database, ["--apply"]) == 1
+    assert database.owners == {"ok-sb2156": OWNER_B}
     printed = _never_shows_an_owner(capsys)
     assert "ok-sb2156: failed" in printed and "<owner>" in printed
 

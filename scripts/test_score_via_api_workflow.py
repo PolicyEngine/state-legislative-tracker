@@ -114,3 +114,13 @@ def test_the_job_can_only_read_the_repository():
     workflow = _workflow()
     (job,) = workflow["jobs"].values()
     assert job["permissions"] == {"contents": "read"}
+
+
+def test_one_run_at_a_time():
+    # A score run and the one-off move could otherwise both save a team
+    # report for the same bill.
+    workflow = _workflow()
+    assert workflow["concurrency"] == {
+        "group": "score-via-api",
+        "cancel-in-progress": False,
+    }
