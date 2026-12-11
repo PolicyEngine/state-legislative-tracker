@@ -444,3 +444,113 @@ def test_ready_means_the_publish_did_not_finish(tmp_path):
 
 def test_the_record_step_reads_the_publish_result_by_default():
     assert sel.DEFAULT_OUTCOME_FILE == "encode-out/result.json"
+
+
+# Copies of one bill: LegiScan and Open States each inserted it, under
+# different bill_ids, spellings and session names but one research ID.
+
+
+def copies(**second_extra):
+    legiscan = bill(1, state="NJ", number="A1185", session="2026-2027 Regular Session",
+                    score=88, priority=76)
+    open_states = bill(2, state="NJ", number="A 1185", session="222", score=85, priority=71,
+                       **second_extra)
+    return legiscan, open_states
+
+
+def reasons(rows, encoded_rids=(), branches=()):
+    ranked = sel.queue(rows, {}, rows_by_status(encoded_rids), set(branches), NOW)
+    return {b["bill_id"]: reason for b, reason in ranked}
+
+
+def test_copies_of_one_bill_are_picked_once():
+    legiscan, open_states = copies()
+    assert picks([open_states, legiscan, bill(3, priority=60)]) == [1, 3]
+    assert reasons([legiscan, open_states]) == {1: None, 2: sel.SAME_BILL}
+
+
+@pytest.mark.parametrize(
+    "history, reason",
+    [
+        ({"auto_encode_status": "pr_opened"}, "already pr_opened"),
+        ({"auto_encode_status": "structural"}, "already structural"),
+        (
+            {"auto_encode_status": "failed", "auto_encode_attempts": 1,
+             "auto_encode_attempted_at": (NOW - timedelta(days=2)).isoformat()},
+            "failed recently",
+        ),
+        (
+            {"auto_encode_status": "failed", "auto_encode_attempts": 2,
+             "auto_encode_attempted_at": (NOW - timedelta(days=30)).isoformat()},
+            "failed too often",
+        ),
+    ],
+)
+def test_one_copy_s_history_holds_back_the_other(history, reason):
+    legiscan, open_states = copies(**history)
+    assert reasons([legiscan, open_states]) == {1: reason, 2: reason}
+
+
+def test_copies_share_their_attempts():
+    failed_once = {"auto_encode_status": "failed", "auto_encode_attempts": 1,
+                   "auto_encode_attempted_at": (NOW - timedelta(days=30)).isoformat()}
+    legiscan, open_states = copies(**failed_once)
+    # One failure between them: the bill is retried once, through either copy.
+    assert picks([legiscan, open_states]) == [1]
+    # A failure on each copy is two for the bill.
+    legiscan.update(failed_once)
+    assert reasons([legiscan, open_states]) == {1: "failed too often", 2: "failed too often"}
+
+
+def test_the_latest_attempt_of_any_copy_counts():
+    legiscan, open_states = copies(
+        auto_encode_status="failed", auto_encode_attempts=1,
+        auto_encode_attempted_at=(NOW - timedelta(days=2)).isoformat(),
+    )
+    legiscan.update(auto_encode_status="failed", auto_encode_attempts=0,
+                    auto_encode_attempted_at=(NOW - timedelta(days=30)).isoformat())
+    assert reasons([legiscan, open_states])[1] == "failed recently"
+
+
+def test_an_orphaned_bill_with_copies_is_retried_once():
+    legiscan, open_states = copies(**ORPHAN)
+    assert reasons([legiscan, open_states], encoded_rids={"nj-a1185": "in_review"}) == {
+        1: None, 2: sel.SAME_BILL,
+    }
+    # A research row a person made (no copy's run failed) still counts.
+    legiscan, open_states = copies()
+    assert reasons([legiscan, open_states], encoded_rids={"nj-a1185": "in_review"}) == {
+        1: "already encoded", 2: "already encoded",
+    }
+
+
+def test_a_copy_that_does_not_qualify_on_its_own_leaves_the_bill_to_the_other():
+    # The higher-ranked copy has no v2 score yet; the other copy has one.
+    legiscan, open_states = copies()
+    legiscan["triage_version"] = None
+    assert picks([legiscan, open_states]) == [2]
+    assert reasons([legiscan, open_states]) == {1: "not scored by triage v2", 2: None}
+
+
+def test_bills_that_only_look_alike_are_not_copies():
+    # Same number, different research IDs: a 2026 bill and a 2027 one.
+    old, new = bill(1, number="HB 12", session="2025_26"), bill(2, number="HB 12")
+    assert sel.bill_key(old) != sel.bill_key(new)
+    assert picks([old, new], cap=3) == [2]  # the 2025-26 one for its session, not as a copy
+    assert reasons([old, new])[1] == "session ended before 2027"
+
+
+def test_a_named_bill_with_copies_is_one_bill():
+    legiscan, open_states = copies()
+    assert sel.match_bill([legiscan, open_states, bill(3)], "NJ A 1185") == [legiscan, open_states]
+    assert sel.match_bill([legiscan, open_states], "NJ A1185 2027") == [legiscan, open_states]
+    assert sel.pick([legiscan, open_states], set(), set(), set(), NOW, 3, strict=False) == [legiscan]
+
+
+def test_main_counts_the_copies_it_leaves_out(monkeypatch, tmp_path, capsys):
+    legiscan, open_states = copies()
+    code, output = run_main(monkeypatch, tmp_path, [legiscan, open_states], (), (), "--github-output")
+    assert code == 0
+    matrix = json.loads(output.split("matrix=")[1].split("\n")[0])
+    assert [(e["bill_id"], e["research_id"]) for e in matrix] == [(1, "nj-a1185")]
+    assert f"skipped, {sel.SAME_BILL}: 1" in capsys.readouterr().out
