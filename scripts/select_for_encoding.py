@@ -19,11 +19,19 @@ is orphaned, not encoded, so it goes through the retry rules like any failed
 bill, and the retry overwrites the row. A row a person made by hand (the
 bill's last run didn't fail) still counts as encoded.
 
+Rows that share a research ID are copies of one bill, which LegiScan and
+Open States each inserted ("A1185" in "2026-2027 Regular Session", "A 1185"
+in "222"). The bill is encoded once: at most one copy is picked, and its
+retries follow the copies' history taken together (shared_history), so a
+copy can't be encoded after another copy's PR or retried more often than
+one row would be.
+
 A manual run on one named bill (--bill) skips the session, triage-version
 and dead-or-vetoed checks, so it can encode a bill the queue would not.
 --bill takes "ST NUMBER" ("GA HB 12"), "ST NUMBER YEAR" ("GA HB 12 2027",
 YEAR one of the session's years) or a numeric bill_id. When more than one
-session has the bill, it lists them and exits 2.
+session has the bill under different research IDs, it lists them and exits
+2.
 
 Usage:
     python scripts/select_for_encoding.py --cap 3 --github-output \\
@@ -215,11 +223,33 @@ def research_status(bill, encoded_ids, encoded_rids):
     return None
 
 
-def why_skipped(bill, encoded_ids, encoded_rids, branches, now, strict=True) -> str | None:
+def bill_key(bill) -> str:
+    """The bill's research ID without leading zeros: rows that share it are
+    copies of one bill."""
+    return research_id_key(research_id(bill["state"], bill["bill_number"], bill.get("session_name")))
+
+
+def shared_history(copies) -> dict:
+    """The auto-encode history of a bill with several rows: a final outcome
+    any copy recorded, otherwise failed when any copy failed; the copies'
+    attempts added up; the latest attempt."""
+    statuses = [c.get("auto_encode_status") for c in copies]
+    final = next((s for s in statuses if s in FINAL_OUTCOMES), None)
+    times = [t for t in (_parse_time(c.get("auto_encode_attempted_at")) for c in copies) if t]
+    return {
+        "auto_encode_status": final or ("failed" if "failed" in statuses else None),
+        "auto_encode_attempts": sum(c.get("auto_encode_attempts") or 0 for c in copies),
+        "auto_encode_attempted_at": max(times).isoformat() if times else None,
+    }
+
+
+def why_skipped(bill, encoded_ids, encoded_rids, branches, now, strict=True, history=None) -> str | None:
     """None when the bill should be encoded, else the reason it isn't.
     encoded_ids and encoded_rids map research rows to their status (see
     read_research). strict=False (a manual run on one named bill) skips the
-    session, triage-version and dead-or-vetoed checks."""
+    session, triage-version and dead-or-vetoed checks. history holds the
+    auto-encode fields the retry rules read, when they aren't the bill's own
+    (shared_history, for a bill with copies)."""
     if bill.get("state") == "US":
         return "federal"
     if strict:
@@ -234,7 +264,8 @@ def why_skipped(bill, encoded_ids, encoded_rids, branches, now, strict=True) -> 
         return "below the band"
     rid = research_id(bill["state"], bill["bill_number"], bill.get("session_name"))
     pr_open = review_pr_open(rid, branches)
-    status = bill.get("auto_encode_status")
+    history = history or bill
+    status = history.get("auto_encode_status")
     orphaned = False
     if is_encoded(bill, encoded_ids, encoded_rids):
         # A failed run that wrote its research row and opened no PR left
@@ -251,29 +282,49 @@ def why_skipped(bill, encoded_ids, encoded_rids, branches, now, strict=True) -> 
     if status in FINAL_OUTCOMES:
         return f"already {status}"
     if status == "failed":
-        if (bill.get("auto_encode_attempts") or 0) >= MAX_ATTEMPTS:
+        if (history.get("auto_encode_attempts") or 0) >= MAX_ATTEMPTS:
             return "orphaned in review, failed too often" if orphaned else "failed too often"
-        last = _parse_time(bill.get("auto_encode_attempted_at"))
+        last = _parse_time(history.get("auto_encode_attempted_at"))
         if last and now - last < timedelta(days=RETRY_DAYS):
             return "failed recently"
     return None
 
 
-def pick(rows, encoded_ids, encoded_rids, branches, now, cap, strict=True):
-    picked = [
-        b
-        for b in rows
-        if why_skipped(b, encoded_ids, encoded_rids, branches, now, strict) is None
-    ]
-    picked.sort(
-        key=lambda b: (
-            -(b.get("priority_score") or 0),
-            -b["confidence_score"],
-            str(b.get("introduced_date") or "9999"),
-            b["bill_id"],
-        )
+SAME_BILL = "another copy of the same bill"
+
+
+def _pick_order(bill):
+    return (
+        -(bill.get("priority_score") or 0),
+        -bill["confidence_score"],
+        str(bill.get("introduced_date") or "9999"),
+        bill["bill_id"],
     )
-    return picked[:cap]
+
+
+def queue(rows, encoded_ids, encoded_rids, branches, now, strict=True):
+    """Each row with the reason it isn't encoded (None when it is), highest
+    priority first. A bill with copies (bill_key) is judged by the copies'
+    shared history, and only its first copy that qualifies is picked."""
+    copies = defaultdict(list)
+    for b in rows:
+        copies[bill_key(b)].append(b)
+    ranked, taken = [], set()
+    for b in sorted(rows, key=_pick_order):
+        key = bill_key(b)
+        history = shared_history(copies[key]) if len(copies[key]) > 1 else None
+        reason = why_skipped(b, encoded_ids, encoded_rids, branches, now, strict, history)
+        if reason is None and key in taken:
+            reason = SAME_BILL
+        if reason is None:
+            taken.add(key)
+        ranked.append((b, reason))
+    return ranked
+
+
+def pick(rows, encoded_ids, encoded_rids, branches, now, cap, strict=True):
+    ranked = queue(rows, encoded_ids, encoded_rids, branches, now, strict)
+    return [b for b, reason in ranked if reason is None][:cap]
 
 
 def parse_bill_arg(value):
@@ -296,7 +347,8 @@ def parse_bill_arg(value):
 
 def match_bill(rows, value):
     """The rows --bill names. Raises AmbiguousBill when it matches bills
-    from more than one session."""
+    from more than one session under different research IDs; copies of one
+    bill are one bill, which pick takes once."""
     bill_id, state, number, year = parse_bill_arg(value)
     if bill_id is not None:
         return [b for b in rows if b["bill_id"] == bill_id]
@@ -307,7 +359,7 @@ def match_bill(rows, value):
     ]
     if year is not None:
         matches = [b for b in matches if year in session_years(b.get("session_name"), state)]
-    if len(matches) > 1:
+    if len({bill_key(b) for b in matches}) > 1:
         raise AmbiguousBill(matches)
     return matches
 
@@ -417,13 +469,12 @@ def main(argv=None, supabase=None):
             return 2
         if not rows:
             print(f"No bill at modelability {AUTO_ENCODE_MIN_MODELABILITY}+ matches {args.bill!r}")
-    strict = not args.bill
-    picked = pick(rows, encoded_ids, encoded_rids, branches, now, args.cap, strict)
+    ranked = queue(rows, encoded_ids, encoded_rids, branches, now, strict=not args.bill)
+    picked = [b for b, reason in ranked if reason is None][: args.cap]
     entries = [matrix_entry(b) for b in picked]
 
     reasons = {}
-    for b in rows:
-        reason = why_skipped(b, encoded_ids, encoded_rids, branches, now, strict)
+    for _, reason in ranked:
         if reason:
             reasons[reason] = reasons.get(reason, 0) + 1
     print(f"{len(rows)} bills at modelability {AUTO_ENCODE_MIN_MODELABILITY}+; picked {len(entries)} (cap {args.cap})")
