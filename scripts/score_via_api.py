@@ -60,6 +60,10 @@ OWNERS_TABLE = "app_report_owners"
 OWNERS_MIGRATION = "scripts/sql/014_add_app_report_owners.sql"
 # Which Congress's districts a dataset assigns households to, for the map.
 DISTRICT_CONGRESS = {"microcosm-us-2024-local": 119, "policyengine-us-data": 119}
+# API v2 names a dataset by the model catalog's name for its file; API v1's
+# economy route and compute_impacts.STATE_DATASETS name it by its release
+# family. Each catalog name the tracker knows, by its family.
+CATALOG_DATASET_FAMILIES = {"populace_us_2024_acs_local": "microcosm-us-2024-local"}
 INTRA_LABELS = {
     "Gain more than 5%": "gainMore5Pct",
     "Gain less than 5%": "gainLess5Pct",
@@ -229,20 +233,29 @@ def dataset_from_report(item: dict) -> dict:
     state run, the Hugging Face commit of the file it loaded) and the
     country package version it ran (run.country_package_version).
 
-    When that revision is one compute_impacts.STATE_DATASETS lists, the
-    dataset is named as that source names it (the name and release API v1's
-    economy route gives for the same file), so compute_impacts reruns the
-    bill on the same file, the app labels it as any other score, and the map
-    knows its Congress. Otherwise it keeps the catalog's name (the report's
-    dataset_name) with the revision as its version, as for any dataset the
-    tracker doesn't list. API v2 reports neither the dataset's file nor its
-    SHA-256."""
+    The dataset is named as API v1's economy route names the same file, so
+    compute_impacts, the app's dataset label and the map read an API v2
+    score as they read an API v1 one:
+
+    - a revision compute_impacts.STATE_DATASETS lists gets that source's
+      name and release, so compute_impacts reruns the bill on that file;
+    - any other revision of a file whose catalog name (the report's
+      dataset_name) is in CATALOG_DATASET_FAMILIES gets that release
+      family's name, with the revision as its version: compute_impacts then
+      stops on it ("Add that build back"), as it does for an API v1 score of
+      a build it doesn't list, rather than rerun it on the 2026 files;
+    - any other file keeps the catalog's name.
+
+    API v2 reports neither the dataset's file nor its SHA-256, nor its
+    release's name."""
     from compute_impacts import STATE_DATASETS
 
     run = item.get("run") or {}
     result = item.get("result") or {}
     revision = result.get("data_version") or None
-    name, version = item.get("dataset_name"), revision
+    catalog_name = item.get("dataset_name")
+    name = CATALOG_DATASET_FAMILIES.get(catalog_name, catalog_name)
+    version = revision
     for source in STATE_DATASETS.values():
         if revision and source.get("revision") == revision:
             name = source["dataset_name"]
