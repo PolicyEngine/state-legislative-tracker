@@ -7,6 +7,8 @@ no network, no credential.
 """
 
 import copy
+import importlib
+import importlib.util
 import inspect
 import json
 import sys
@@ -940,12 +942,16 @@ def _reform_file(tmp_path):
     return reform_file
 
 
-def _run(argv):
-    """main()'s exit code, an argparse refusal included."""
+def _run_with(entry_point, argv):
+    """A script's exit code, an argparse refusal included."""
     try:
-        return sv.main(argv)
+        return entry_point(argv)
     except SystemExit as stop:
         return stop.code
+
+
+def _run(argv):
+    return _run_with(sv.main, argv)
 
 
 def test_scoring_uses_api_v1_when_the_setting_is_unset(monkeypatch, tmp_path):
@@ -1002,6 +1008,25 @@ def test_paused_setting_refuses_runs_that_save_or_write(
     argv = ["--reform-json", str(_reform_file(tmp_path)), "--year", "2027", *paused]
     assert _run(argv) == 0
     assert api.kinds() == ["v1 policy", "v1 economy"]
+
+
+def test_paused_setting_refuses_replacing_temporary_reports(monkeypatch, capsys):
+    spec = importlib.util.find_spec("replace_temporary_reports")
+    assert spec is not None, "scripts/replace_temporary_reports.py is missing"
+    replace = importlib.import_module("replace_temporary_reports")
+    monkeypatch.setattr(replace, "load_env", lambda: None)
+    monkeypatch.setenv("TRACKER_REPORT_API", "paused")
+    made = []
+    monkeypatch.setattr(
+        replace.PublicAPI, "from_env", classmethod(lambda cls: made.append(1))
+    )
+    assert _run_with(replace.main, ["--apply"]) == 2
+    assert "TRACKER_REPORT_API is paused" in capsys.readouterr().err
+    assert made == []
+    # A dry run changes nothing, so it still runs (here it stops at the
+    # missing credential).
+    assert _run_with(replace.main, []) == 2
+    assert made == [1]
 
 
 def test_api_v2_scoring_stops_when_a_run_fails(monkeypatch, tmp_path):
