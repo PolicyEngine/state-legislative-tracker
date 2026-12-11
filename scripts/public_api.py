@@ -43,7 +43,10 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   one it needs. It names an API v1 report (legacy_report_id) or an API v2
   report and the run its page shows (report_id, current_run_id). PATCH
   /v2/team-reports/{uuid}?country_id= with either kind points it at
-  another report and keeps its UUID; DELETE
+  another report and keeps its UUID, except that API v1 refuses (400) an
+  API v1 report for a team report that names an API v2 report, and an API
+  v2 report for one that names only an API v1 report the move of API v1
+  report outputs hasn't reached; DELETE
   /v2/team-reports/{uuid}?country_id= deletes it (204). Any other client
   gets 404 for it (fastapi_routes/v2/user_reports/routes.py).
 - GET /v2/user-reports?country_id=&offset=&limit= -> result.items, a page
@@ -640,9 +643,10 @@ class PublicAPI:
         """Point a team report at another API v1 report, or at an API v2
         report and its run, keeping its UUID and so its link; returns the
         UUID. A team report that is gone, or that another client created,
-        answers 404 (PublicAPIError.status). One that still names an API v1
-        report the move of API v1 report outputs hasn't reached refuses an
-        API v2 report with 400."""
+        answers 404 (PublicAPIError.status). API v1 answers 400 to an API v1
+        report for a team report that names an API v2 report, and to an API
+        v2 report for one that still names only an API v1 report the move of
+        API v1 report outputs hasn't reached."""
         reference = self._team_report_reference(
             legacy_report_id, report_id, current_run_id
         )

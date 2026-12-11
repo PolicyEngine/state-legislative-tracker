@@ -1057,7 +1057,8 @@ def test_api_v2_save_report_names_the_report_and_its_run():
     assert replaced["app_report_id"] == SAVED_UUID
 
     # 400: a team report the move of API v1 report outputs hasn't reached
-    # refuses an API v2 report; whether to save a new one is Anthony's call.
+    # refuses an API v2 report. The run stops: saving a new team report
+    # would change the bill's link.
     api = FakeAPI(repoint_error=400)
     scored = _score_v2(api, REFORM, [2027])
     with pytest.raises(pa.PublicAPIError):
