@@ -78,12 +78,15 @@ also need SUPABASE_URL and SUPABASE_KEY. They can be set in .env.local or
 .env. A reform that names a built-in policyengine-us reform (_use_reform)
 has no Public API form and is refused: score it with compute_impacts.py.
 Scoring through API v2 also needs numpy, pyyaml and python-dotenv, since it
-reads compute_impacts.py's list of state datasets.
+reads compute_impacts.py's list of state datasets. A reform that names a
+bracket (a "brackets[N]" step) needs policyengine-us installed, through
+either API, to read the bracket's name in the model (model_parameter_name).
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -112,9 +115,9 @@ INTRA_LABELS = {
     "Lose more than 5%": "loseMore5Pct",
 }
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-# A bracket as stored reforms name it, the way compute_impacts walks it
-# (schedule.brackets[0].rate); the models name it schedule[0].rate.
-_STORED_BRACKET = re.compile(r"\.brackets\[(\d+)\]")
+# A step into a scale's list of brackets, as compute_impacts walks a
+# stored name (schedule.brackets[0].rate).
+_BRACKET_STEP = re.compile(r"(?:^|\.)brackets\[\d+\]")
 _RELEASE_PATH = re.compile(r"releases/([^/@]+)/([^/@]+)/")
 
 
@@ -132,27 +135,72 @@ def _period_key(period: str) -> str:
     return f"{start}.2100-12-31"
 
 
+@functools.cache
+def _model_parameters():
+    """The installed policyengine-us's parameter tree, built once; None when
+    policyengine-us isn't installed."""
+    try:
+        from policyengine_us import CountryTaxBenefitSystem
+    except ImportError:
+        return None
+    return CountryTaxBenefitSystem().parameters
+
+
+def model_parameter_name(path: str) -> str:
+    """The model's own name for a stored parameter name, the name API v2's
+    model catalog and API v1's policy check take.
+
+    Stored reforms name a parameter as compute_impacts walks it, where
+    "brackets[N]" can step into a scale's list of brackets:
+    gov.states.ga.tax.income.main.single.brackets[0].rate is the model's
+    gov.states.ga.tax.income.main.single[0].rate. But a scale may itself be
+    called brackets (gov.irs.income.amt.brackets), whose first rate the
+    model names gov.irs.income.amt.brackets[0].rate, so the text can't say
+    which a name means. The installed policyengine-us resolves it, walking
+    the name as compute_impacts does; a name with no such step is the
+    model's already. Raises ValueError when policyengine-us isn't installed
+    or has no such parameter."""
+    if not _BRACKET_STEP.search(path):
+        return path
+    parameters = _model_parameters()
+    if parameters is None:
+        raise ValueError(
+            f"{path} names a bracket; install policyengine-us so its name in "
+            "the model can be read"
+        )
+    from compute_impacts import _resolve_parameter
+
+    try:
+        return _resolve_parameter(parameters, path).name
+    except (AttributeError, IndexError, KeyError, TypeError):
+        raise ValueError(f"policyengine-us has no parameter {path}") from None
+
+
 def policy_data(reform_params: dict) -> dict:
     """reform_params as API v1's and API v2's policy data: internal keys
-    out, each bracket named as the models name it (schedule.brackets[0].rate
-    becomes schedule[0].rate, as the site's buildApiPolicy does; API v2's
-    model catalog and API v1's policy check know only that name), and every
-    period a full start.stop key. _skip_params matches the stored names."""
+    out, each parameter under the model's own name (model_parameter_name),
+    and every period a full start.stop key. _skip_params matches the stored
+    names. Two stored names for one parameter are refused, since
+    compute_impacts applies both and one would replace the other here."""
     if reform_params.get("_use_reform"):
         raise ValueError(
             f"the reform uses the built-in reform {reform_params['_use_reform']!r}, which "
             "the Public API can't take as policy data; score it with compute_impacts.py"
         )
     skip = tuple(reform_params.get("_skip_params") or ())
-    data = {}
+    data, stored_names = {}, {}
     for path, values in reform_params.items():
         if path.startswith("_") or (skip and path.startswith(skip)):
             continue
+        name = model_parameter_name(path)
+        if name in stored_names:
+            raise ValueError(
+                f"{stored_names[name]} and {path} both name the parameter {name}"
+            )
+        stored_names[name] = path
         if not isinstance(values, dict):
             values = {"2026-01-01.2100-12-31": values}
-        data[_STORED_BRACKET.sub(r"[\1]", path)] = {
-            _period_key(k): v for k, v in values.items()
-        }
+        data[name] = {_period_key(k): v for k, v in values.items()}
     if not data:
         raise ValueError("the reform sets no parameters")
     return data
