@@ -22,6 +22,8 @@ from bill_identity import (  # noqa: E402
     normalize_bill_number,
     research_id,
     same_session,
+    session_end_year,
+    session_start_year,
     session_suffix,
     session_years,
     special_session,
@@ -97,6 +99,21 @@ def test_normalize_bill_number(raw, expected):
 )
 def test_session_years(label, state, years):
     assert session_years(label, state) == frozenset(years)
+
+
+@pytest.mark.parametrize(
+    "label, state, start, end",
+    [
+        ("2027", "VA", 2026, 2027),
+        ("2026-2027 Regular Session", "NJ", 2026, 2027),
+        ("2025_26", "GA", 2025, 2026),
+        ("2027", "MT", 2027, 2027),
+        ("", "GA", None, None),
+    ],
+)
+def test_session_start_and_end_years(label, state, start, end):
+    assert session_start_year(label, state) == start
+    assert session_end_year(label, state) == end
 
 
 @pytest.mark.parametrize(

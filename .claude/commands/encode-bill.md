@@ -5,7 +5,41 @@ Analyze a legislative bill, compute PolicyEngine impacts, and write results to S
 This is the database-integrated version of `/score-bill`. Results are stored in Supabase and synced to the app.
 
 ## Arguments
-- `$ARGUMENTS` - State and bill number (e.g., "UT SB60", "SC H3492")
+- `$ARGUMENTS` - State and bill number (e.g., "UT SB60", "SC H3492"), optionally followed by `--ci --bill-id {bill_id} --research-id {research-id}`
+
+## CI mode (`--ci`)
+
+The auto-encode workflow (`.github/workflows/auto-encode.yml`, p452) runs this command headless for bills triage put in the encode-automatically band, as `/encode-bill GA HB 12 --ci --bill-id 123 --research-id ga-hb12-2027`. In CI the command has no Supabase key and no GitHub token, and it writes nothing outside `encode-out/`. A later job, which never runs the model, checks those files, writes the rows to Supabase as `in_review` and opens the review PR. So:
+
+- **Which bill.** Read `encode-in/{bill_id}.json`, the bill's `processed_bills` row. Its `session_name`, `official_url`, `bill_text_url` and `title` say which session's bill this is. Bill numbers repeat across sessions, so research that session's bill, never a same-numbered bill from another session. Use the research ID from `--research-id` as given; don't compute another.
+- **Never use `AskUserQuestion`.** Each checkpoint's content goes into the PR body instead, under "Checkpoint 1" and "Checkpoint 2", for the reviewer. Merging the PR stays the only approval.
+- **Bash runs two scripts only:** `python scripts/compute_impacts.py --reform-json ...` and `python scripts/fetch_document.py URL [--name NAME]`. Download bill text and fiscal notes with `fetch_document.py`, not curl or pdftotext: it saves the file under `encode-out/docs/`, writes a PDF's text to a `.txt` file next to it, and prints both paths. It fetches only from public addresses, and all the documents together may total 200 MB. `compute_impacts.py`'s `--reform-json` and `--output` files must be inside `encode-out/`. Tell each subagent this when you start it. Read, Glob and Grep work only inside the repository; WebFetch and WebSearch work as usual; Write and Edit work only inside `encode-out/`.
+- **Skip Phase 0.** The workflow already checked that the bill has no research row and no open review PR. A retry overwrites the research row an earlier failed run left in review.
+- **Not modelable as-is:** if Phases 1–3 find the bill needs new variables or code (structural), or is outside PolicyEngine's scope, stop before Phase 4 and write the outcome file with `"outcome": "structural"` or `"not_modelable"` and a one-sentence `"reason"`. The workflow records it, so the bill isn't picked again.
+- **Phase 4:** write two files instead of the database:
+    - `encode-out/research.json`: `{"title": ..., "description": ..., "url": ..., "key_findings": [...]}`, with `key_findings` in the Phase 4 format. Only these four fields are kept. The workflow sets the ID, state, type, status (`in_review`), `legiscan_bill_id` and the session, sponsor, date and bill text fields from the bill's row.
+    - `encode-out/reform.json`: `{"reform_params": {...}, "provisions": [...]}`, with provisions in the Phase 3 shape (`label`, `baseline`, `reform`, `explanation`, plus `parameter` or `parameters` and `bill_section`).
+- **Phase 5:** write `encode-out/reform-config.json`, `{"id": "{research-id}", "state": "{st}", "label": "{short label}", "reform": {the reform_params}, "baseline": null}`, and score each analysis year to its own file:
+
+  ```bash
+  python scripts/compute_impacts.py --reform-json encode-out/reform-config.json --output encode-out/analysis-{year}.json --year {year}
+  ```
+
+  A bill that phases in runs once per year; the workflow merges the files as `--multi-year` runs would. Don't edit the analysis files: the workflow checks each one's ID, `reform_params` and year against `reform.json`.
+- **Skip Phase 5b.** The workflow posts the household chart on the PR.
+- **Checkpoint 2:** compute the difference from the best external estimate, `(PE - estimate) / estimate × 100`, and write it to the outcome file as `difference_pct`. When it is more than 50% off, or no external estimate was found (leave `difference_pct` out), the workflow opens the PR as a **draft** with the `needs-attention` label; say why at the top of `pr.md`.
+- **Phase 6:** write the PR body to `encode-out/pr.md`, from the Step 2 template and the Step 3 context, taking the numbers from the analysis files. Write the body only: the workflow adds a header (the run link and the triage scores), the `analysisDescriptions.js` entry from `research.json`'s description, the branch, the labels and the PR. Don't edit `src/data/analysisDescriptions.js`, and don't run git or gh.
+- **Outcome file.** Always end by writing `encode-out/outcome.json`, even after an error:
+
+```json
+{"outcome": "ready", "difference_pct": 12.4, "reason": ""}
+```
+
+`outcome` is `ready` (every file above is written), `structural`, `not_modelable` or `error`. The workflow counts a missing file as a failure, and also `ready` when a file is missing or fails its checks.
+
+A manual run of the workflow with `no_writes` runs all of this and the publish job's checks, but writes nothing to Supabase and opens no PR; the PR body it would have opened is in the run's artifacts.
+
+Locally, load the Supabase, Modal and GitHub credentials from `.env.local` (or `.env`) as the steps below do.
 
 ## Research ID
 
@@ -22,7 +56,7 @@ When the bill came from `processed_bills`, also set `research.legiscan_bill_id` 
 **BEFORE doing any research**, check if this bill already exists in the database:
 
 ```bash
-source .env && python3 << EOF
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python3 << EOF
 from supabase import create_client
 import os
 supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
@@ -264,7 +298,7 @@ Use `AskUserQuestion` to confirm:
 This ensures the reform is tracked and can be re-computed if needed.
 
 ```bash
-export $(grep -v '^#' .env | xargs) && python3 << 'EOF'
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python3 << 'EOF'
 from supabase import create_client
 import os
 
@@ -310,7 +344,7 @@ EOF
 ### Single-year bills
 
 ```bash
-export $(grep -v '^#' .env | xargs) && python scripts/compute_impacts.py --reform-id {state}-{bill}
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/compute_impacts.py --reform-id {state}-{bill}
 ```
 
 ### Multi-year bills
@@ -428,7 +462,7 @@ python scripts/household_examples.py --reform-id {research-id} --spec /tmp/{rese
 After compute_impacts.py completes, generate a household-level chart to validate the reform's shape:
 
 ```bash
-export $(grep -v '^#' .env | xargs) && python scripts/generate_household_chart.py --reform-id {state}-{bill}
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/generate_household_chart.py --reform-id {state}-{bill}
 ```
 
 This auto-selects a household archetype (e.g., single parent + 2 kids for CTC/EITC, single filer for rate cuts), sweeps employment income from $0 to a sensible max, and saves:
@@ -467,6 +501,8 @@ Use `AskUserQuestion`:
 - Results look correct?
 - Options: Yes, update status to computed / Re-compute with --force / Cancel
 
+**CI mode (`--ci`):** no question. Write the difference as `difference_pct` in the outcome file. More than 50% off, or no external estimate found: the workflow opens the PR as a draft with the `needs-attention` label (and `bill-review` and `auto-encoded`), so say why at the top of `pr.md`. Otherwise it opens the PR ready for review with `bill-review` and `auto-encoded`.
+
 ## Phase 6: Update Local Descriptions + Create Review PR — MANDATORY
 
 **This phase is NOT optional.** Without a PR, the bill stays hidden (`in_review`) and cannot be published. You MUST complete this phase before finishing.
@@ -488,7 +524,7 @@ Use the same description from Phase 4. Everything else (provisions, analysis yea
 ### Step 1: Fetch computed data from Supabase
 
 ```bash
-source .env && python3 << 'EOF'
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python3 << 'EOF'
 import json, os
 from supabase import create_client
 
@@ -616,7 +652,7 @@ Below the template sections, add any context from the research phases that is NO
 - Label MUST be `bill-review`
 
 ```bash
-cd /Users/pavelmakarchuk/state-research-tracker
+cd "$(git rev-parse --show-toplevel)"
 git checkout -b bill/{reform-id}
 git add src/data/analysisDescriptions.js
 git commit -m "Bill review: {title}"
@@ -625,6 +661,7 @@ gh pr create --title "Bill review: {title} ({STATE})" --label "bill-review" --bo
 {PR_BODY}
 EOF
 )"
+# CI mode (--ci) doesn't run this step: the workflow opens the PR (see CI mode).
 git checkout main
 ```
 
@@ -635,7 +672,7 @@ The commit includes the updated `analysisDescriptions.js` with the new bill entr
 After creating the PR, upload the earnings sweep chart as an embedded comment:
 
 ```bash
-export $(grep -v '^#' .env | xargs) && python scripts/generate_household_chart.py --reform-id {state}-{bill} --upload-to-pr {PR_NUMBER}
+{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/generate_household_chart.py --reform-id {state}-{bill} --upload-to-pr {PR_NUMBER}
 ```
 
 This uploads the PNG to a `charts` branch on GitHub and posts a comment with the chart embedded inline, so reviewers can verify the reform's shape at a glance.
@@ -696,7 +733,7 @@ VIEW IN SUPABASE:
 
 ## Prerequisites
 
-- `.env` file with SUPABASE_URL and SUPABASE_KEY
+- SUPABASE_URL and SUPABASE_KEY in `.env.local` (or `.env`), or already in the environment (CI mode needs neither)
 - PolicyEngine-US installed (for district microsimulation)
 - Modal credentials (`modal token`, or MODAL_TOKEN_ID/MODAL_TOKEN_SECRET) for the ACS local-area state slices new scores use, and HuggingFace Hub access for the state datasets the 2026 scores were computed on
 - GitHub `bill-review` label exists on the repo (create with `gh label create bill-review` if missing)

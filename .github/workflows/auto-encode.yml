@@ -1,0 +1,331 @@
+name: Auto-encode bills
+
+# p452: bills triage put in the encode-automatically band (modelability 80+,
+# triage_core.triage_band) run /encode-bill headless and come out as review
+# PRs. A person still approves each one by merging it; merging publishes it.
+#
+# Three jobs, so the model never holds a Supabase or GitHub write credential:
+#   select   reads Supabase, picks the bills and uploads each one's
+#            processed_bills row (artifact encode-input).
+#   encode   runs the model with only the Anthropic key and the Modal tokens
+#            compute needs. /encode-bill --ci reads bill text and fiscal
+#            notes from the web and writes its files to encode-out/
+#            (artifact encode-{research id}).
+#   publish  runs on a fresh runner and never runs the model.
+#            scripts/publish_encoding.py checks the files as untrusted data,
+#            writes research and reform_impacts as in_review, adds the
+#            description and opens the review PR; then the job posts the
+#            household chart and records the outcome.
+#
+# Off switch: the daily run only happens when the repository variable
+# AUTO_ENCODE_ENABLED is "true". A manual run always works and defaults to a
+# dry run that only prints the picks.
+#
+# Guardrails: at most AUTO_ENCODE_DAILY_CAP bills a day (default 3), one at a
+# time, highest priority first; AUTO_ENCODE_MAX_USD of model spend per bill
+# (default 8); a bill that fails is retried at most once, a week later, and a
+# setup failure before the model starts doesn't count
+# (scripts/select_for_encoding.py); one open review PR per bill.
+on:
+  schedule:
+    # 13:30 UTC, after the 11:00 UTC bill pipeline discovers and triages.
+    - cron: "30 13 * * *"
+  workflow_dispatch:
+    inputs:
+      bill:
+        description: 'One bill instead of the queue: "GA HB 12", "GA HB 12 2027" (a session year) or a bill_id (blank = the queue)'
+        required: false
+        default: ""
+        type: string
+      cap:
+        description: "How many bills (blank = AUTO_ENCODE_DAILY_CAP or 3)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Only print the bills that would be encoded"
+        required: false
+        default: true
+        type: boolean
+      no_writes:
+        description: "Encode and check everything, but write nothing to Supabase and open no PR; the PR body is uploaded instead"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: auto-encode
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: github.event_name == 'workflow_dispatch' || vars.AUTO_ENCODE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      count: ${{ steps.pick.outputs.count }}
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      BILL: ${{ inputs.bill }}
+      CAP: ${{ inputs.cap || vars.AUTO_ENCODE_DAILY_CAP || '3' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install supabase pyyaml requests
+
+      - name: Pick bills
+        id: pick
+        run: python scripts/select_for_encoding.py --cap "$CAP" ${BILL:+--bill "$BILL"} --github-output --records-dir encode-in
+
+      - name: Upload the bills' records
+        if: steps.pick.outputs.count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: encode-input
+          path: encode-in/
+          if-no-files-found: error
+          retention-days: 30
+
+      # Read-only: where bills stand, shown on the run's summary page.
+      - name: Intake funnel
+        if: always()
+        run: python scripts/intake_funnel.py --since 2026 >> "$GITHUB_STEP_SUMMARY"
+
+  encode:
+    needs: select
+    if: needs.select.outputs.count != '0' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        bill: ${{ fromJson(needs.select.outputs.matrix) }}
+      max-parallel: 1
+      fail-fast: false
+    permissions:
+      contents: read
+    # No Supabase key and no GitHub token: the model reads untrusted web
+    # text, so this job holds only what compute needs.
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      BILL_ID: ${{ matrix.bill.bill_id }}
+      BILL_STATE: ${{ matrix.bill.state }}
+      BILL_NUMBER: ${{ matrix.bill.bill_number }}
+      RESEARCH_ID: ${{ matrix.bill.research_id }}
+      MAX_USD: ${{ vars.AUTO_ENCODE_MAX_USD || '8' }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # compute_impacts.py refuses a reform file or an output outside it.
+      ENCODE_FILES_DIR: encode-out
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download the bill's record
+        uses: actions/download-artifact@v4
+        with:
+          name: encode-input
+          path: encode-in
+
+      - name: Install Claude Code and dependencies
+        # Claude Code is pinned to a stable release (npm's "stable" tag), so
+        # a flag change (--max-budget-usd, --allowedTools) can't break the
+        # daily run; raise the version on purpose, and check that a headless
+        # run still refuses an edit outside encode-out/ and a Read, Glob or
+        # Grep outside the checkout. Modal is for the ACS local-area slices
+        # compute uses, and pypdf for scripts/fetch_document.py.
+        env:
+          CLAUDE_CODE_VERSION: "2.1.332"
+        run: |
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+          pip install policyengine-us-data numpy pyyaml python-dotenv huggingface_hub modal requests pypdf
+          pip install --upgrade policyengine-us
+
+      - name: Add swap
+        run: |
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+
+      - name: Encode the bill
+        id: encode
+        # Inputs reach the prompt through env, never inline ${{ }}. With the
+        # default permission mode, anything not allowed is refused in a
+        # headless run, subagents included:
+        # - Read, Glob and Grep reach only the checkout (./**), so the model
+        #   can't read /proc/self/environ or anything else outside it;
+        # - Write and Edit reach only encode-out/ (an Edit(path) rule covers
+        #   every file-editing tool), so it can't change the scripts Bash runs;
+        # - Bash runs only compute_impacts.py --reform-json, whose files must
+        #   be inside encode-out/ (ENCODE_FILES_DIR), and fetch_document.py,
+        #   which saves only under encode-out/ and fetches only from public
+        #   addresses.
+        #
+        # Residual risk: the runner holds the Anthropic key and the Modal
+        # tokens, which compute needs, though the model can't read the
+        # environment they are in. encode-out/ is uploaded as an artifact,
+        # public on this repository, that the publish job reads as untrusted
+        # data. The model's output goes to this job's log only (GitHub masks
+        # the secrets there), never into the artifact. No pipe after claude:
+        # without pipefail, the step would take the pipe's status, and the
+        # publish job needs to know whether the model's run succeeded. The
+        # checkout keeps no credentials, and every write to Supabase or
+        # GitHub happens in the publish job on a fresh runner.
+        run: |
+          mkdir -p encode-out
+          claude -p "/encode-bill $BILL_STATE $BILL_NUMBER --ci --bill-id $BILL_ID --research-id $RESEARCH_ID" \
+            --permission-mode default \
+            --allowedTools "Read(./**),Glob(./**),Grep(./**),Edit(encode-out/**),WebFetch,WebSearch,Agent,Task,Bash(python scripts/compute_impacts.py --reform-json:*),Bash(python3 scripts/compute_impacts.py --reform-json:*),Bash(python scripts/fetch_document.py:*),Bash(python3 scripts/fetch_document.py:*)" \
+            --max-budget-usd "$MAX_USD" \
+            2>&1
+
+      - name: Mark how the encode step ended
+        # skipped means a setup step failed before the model started; the
+        # publish job records nothing for it, so it doesn't use up a retry.
+        # Anything but success is an error there, whatever the model wrote.
+        if: always()
+        run: |
+          mkdir -p encode-out
+          echo "${{ steps.encode.outcome }}" > encode-out/encode-step.txt
+
+      - name: Upload the encode files
+        # A plain directory name: upload-artifact skips hidden files.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: encode-${{ matrix.bill.research_id }}
+          path: encode-out/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [select, encode]
+    if: always() && needs.select.result == 'success' && needs.select.outputs.count != '0' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        bill: ${{ fromJson(needs.select.outputs.matrix) }}
+      max-parallel: 1
+      fail-fast: false
+    permissions:
+      contents: write        # push the bill/{id} branch
+      pull-requests: write   # open the review PR
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      BILL_ID: ${{ matrix.bill.bill_id }}
+      BILL_STATE: ${{ matrix.bill.state }}
+      BILL_NUMBER: ${{ matrix.bill.bill_number }}
+      RESEARCH_ID: ${{ matrix.bill.research_id }}
+      NO_WRITES: ${{ github.event_name == 'workflow_dispatch' && inputs.no_writes && 'true' || 'false' }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install supabase pyyaml requests
+
+      - name: Prepare git and labels
+        if: env.NO_WRITES != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh label create bill-review --color 0e8a16 --description "Bill analysis awaiting review" 2>/dev/null || true
+          gh label create auto-encoded --color 1d76db --description "Opened by the auto-encode workflow" 2>/dev/null || true
+          gh label create needs-attention --color d93f0b --description "Result far from the external estimate" 2>/dev/null || true
+
+      - name: Download the bill's record
+        uses: actions/download-artifact@v4
+        with:
+          name: encode-input
+          path: encode-in
+
+      - name: Download the encode files
+        # None when the encode job never got as far as uploading them: then
+        # nothing is published or recorded.
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: encode-${{ matrix.bill.research_id }}
+          path: encode-out
+
+      - name: Drop output files the model may have left
+        # Only publish_encoding.py writes these. Removed here too, so no later
+        # step (the record step, the upload) can read one the model planted.
+        if: steps.download.outcome == 'success'
+        run: rm -f encode-out/result.json encode-out/artifact.json encode-out/pr-body.md
+
+      - name: Check the files and publish
+        id: publish
+        if: steps.download.outcome == 'success'
+        run: |
+          DRY_RUN=""
+          if [ "$NO_WRITES" = "true" ]; then DRY_RUN="--dry-run"; fi
+          python scripts/publish_encoding.py \
+            --research-id "$RESEARCH_ID" \
+            --bill-id "$BILL_ID" \
+            --record-file "encode-in/${BILL_ID}.json" \
+            --out-dir encode-out \
+            --run-url "$RUN_URL" \
+            $DRY_RUN
+
+      - name: Post the household chart
+        if: steps.publish.outputs.pr_number != ''
+        continue-on-error: true
+        env:
+          PR_NUMBER: ${{ steps.publish.outputs.pr_number }}
+        run: |
+          pip install policyengine-us numpy python-dotenv plotly kaleido
+          python scripts/generate_household_chart.py --reform-id "$RESEARCH_ID" --upload-to-pr "$PR_NUMBER"
+
+      - name: Record the outcome
+        # Runs once the publish step has run, even when it failed; its
+        # result.json is the only one left by then. When the publish step
+        # never ran (a setup step in this job failed), nothing is recorded,
+        # so the bill keeps its retry. A not_run result (the encode step never
+        # started) records nothing; a no-writes run records nothing.
+        if: always() && steps.download.outcome == 'success' && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') && env.NO_WRITES != 'true'
+        run: python scripts/select_for_encoding.py --record --bill-id "$BILL_ID" --outcome-file encode-out/result.json --run-url "$RUN_URL"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: publish-${{ matrix.bill.research_id }}
+          path: |
+            encode-out/result.json
+            encode-out/artifact.json
+            encode-out/pr-body.md
+          if-no-files-found: warn
+          retention-days: 30

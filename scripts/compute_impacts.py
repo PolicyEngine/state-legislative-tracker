@@ -1201,6 +1201,34 @@ def update_research_status(supabase, reform_id: str, status: str):
 # MAIN
 # =============================================================================
 
+# Set by the auto-encode workflow's encode job (p452). The model there may run
+# this script, so its reform file and its output must stay inside that
+# directory: a file it could write elsewhere might shadow a module the next
+# run imports.
+FILES_DIR_ENV = "ENCODE_FILES_DIR"
+
+
+def _inside(path, root) -> bool:
+    """Whether path is root or under it, after resolving .. and links."""
+    base = Path(root).resolve()
+    target = Path(path).resolve()
+    return target == base or base in target.parents
+
+
+def files_dir_error(args, files_dir=None) -> str | None:
+    """Why this run can't go ahead in an auto-encode run, or None. Outside
+    one (ENCODE_FILES_DIR unset) any run can."""
+    files_dir = files_dir if files_dir is not None else os.environ.get(FILES_DIR_ENV)
+    if not files_dir:
+        return None
+    if not args.reform_json:
+        return f"{FILES_DIR_ENV} is set: only --reform-json runs, which read no database, can go ahead"
+    for flag, value in (("--reform-json", args.reform_json), ("--output", args.output)):
+        if value and not _inside(value, files_dir):
+            return f"{flag} must be inside {files_dir}/ when {FILES_DIR_ENV} is set"
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Compute reform impacts locally using PolicyEngine Microsimulation",
@@ -1266,6 +1294,11 @@ Examples:
              "Supabase (publish later with scripts/publish_analysis.py)"
     )
     args = parser.parse_args()
+
+    refused = files_dir_error(args)
+    if refused:
+        print(f"Error: {refused}")
+        return 1
 
     offline = bool(args.reform_json)
     if offline and not args.output:
