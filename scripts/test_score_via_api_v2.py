@@ -1,0 +1,1074 @@
+"""Tests for scoring a bill through API v2: public_api.py's /v2/policies,
+/v2/reports and /v2/team-reports calls, score_via_api.py's API v2 path and
+the TRACKER_REPORT_API setting, and score-via-api.yml. Everything is faked:
+no network, no credential.
+
+    uv run --with pytest --with requests --with pyyaml pytest scripts/test_score_via_api_v2.py
+"""
+
+import copy
+import inspect
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+import requests
+import yaml
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.modules.setdefault("supabase", types.SimpleNamespace(create_client=None))
+
+import public_api as pa  # noqa: E402
+import score_via_api as sv  # noqa: E402
+
+WORKFLOW = (
+    Path(__file__).resolve().parent.parent
+    / ".github"
+    / "workflows"
+    / "score-via-api.yml"
+)
+MODEL_ID = "6b0a1d4e-1c1f-4b7e-9d36-2c0f6f1f0a01"
+FLAT_RATE = "gov.states.ga.tax.income.main.flat_rate"
+FLAT_RATE_ID = "0f6e1c2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+POLICY_UUID = "1c3e5a7b-9d0f-4a2b-8c4d-6e8f0a1b2c3d"
+BASELINE_POLICY_UUID = "2d4f6b8c-0e1a-4b3c-9d5e-7f9a1b2c3d4e"
+REPORT_2027 = "3e5a7c9d-1f2b-4c4d-8e6f-8a0b2c4d6e8f"
+RUN_2027 = "4f6b8d0e-2a3c-4d5e-9f7a-9b1c3d5e7f9a"
+REPORT_2028 = "5a7c9e1f-3b4d-4e6f-8a8b-0c2d4e6f8a0b"
+RUN_2028 = "6b8d0f2a-4c5e-4f7a-9b9c-1d3e5f7a9b1c"
+SAVED_UUID = "7c9e1a3b-5d6f-4a8b-8cad-2e4f6a8b0c2d"
+EXISTING_UUID = "8d0f2b4c-6e7a-4b9c-9dbe-3f5a7b9c1d3e"
+DATASET_NAME = "populace_us_2024_acs_local"
+REVISION = "28f355b8931d14fd9705ebe818554f578f1719d6"
+REFORM = {
+    "id": "ga-hb12-2027",
+    "state": "GA",
+    "label": "GA HB 12",
+    "reform": {FLAT_RATE: {"2027": 0.0449}},
+}
+BASELINE = {FLAT_RATE: {"2027": 0.0519}}
+QUIET = {"log": lambda *args: None}
+
+
+@pytest.fixture(autouse=True)
+def no_env_files(monkeypatch):
+    """main() reads .env.local and .env; the tests use only what they set."""
+    monkeypatch.setattr(sv, "load_env", lambda: None)
+    monkeypatch.delenv("TRACKER_REPORT_API", raising=False)
+
+
+def _pair(baseline, reform):
+    return {"baseline": baseline, "reform": reform}
+
+
+def _age_poverty(child, everyone):
+    return {
+        "child": _pair(*child),
+        "adult": _pair(0.12, 0.119),
+        "senior": _pair(0.15, 0.15),
+        "all": _pair(*everyone),
+    }
+
+
+# A Georgia report run's result as API v2 reads it (EconomyResult in API v1's
+# services/v2/stored_reports/economy_results/types.py: every field, nothing
+# else), with the numbers of test_score_via_api.py's API v1 result. The
+# shape follows API v1's own US fixture (tests/fixtures/economy_results.py).
+GA_API_V2_RESULT = {
+    "spm_provenance": None,
+    "model_version": "2.2.2",
+    "data_version": REVISION,
+    "budget": {
+        "tax_revenue_impact": -690_000_000.0,
+        "state_tax_revenue_impact": -697_000_000.0,
+        "benefit_spending_impact": 0.0,
+        "budgetary_impact": -690_000_000.0,
+        "households": 4_100_000.4,
+        "baseline_net_income": 5.0e11,
+    },
+    "detailed_budget": {},
+    "decile": {
+        "average": {str(decile): 10.0 * decile for decile in range(1, 11)},
+        "relative": {str(decile): decile / 1000 for decile in range(1, 11)},
+    },
+    "inequality": {
+        "gini": _pair(0.41, 0.409),
+        "top_10_pct_share": _pair(0.32, 0.319),
+        "top_1_pct_share": _pair(0.11, 0.11),
+    },
+    "poverty": {
+        "poverty": _age_poverty((0.17, 0.168), (0.14, 0.139)),
+        "deep_poverty": _age_poverty((0.05, 0.05), (0.05, 0.05)),
+    },
+    "poverty_by_gender": {
+        "poverty": {"male": _pair(0.13, 0.129), "female": _pair(0.15, 0.149)},
+        "deep_poverty": {"male": _pair(0.04, 0.04), "female": _pair(0.05, 0.05)},
+    },
+    "poverty_by_race": {
+        "poverty": {
+            "white": _pair(0.1, 0.099),
+            "black": _pair(0.2, 0.198),
+            "hispanic": _pair(0.18, 0.178),
+            "other": _pair(0.12, 0.119),
+        }
+    },
+    "intra_decile": {
+        "deciles": {
+            "Lose more than 5%": [0.0] * 10,
+            "Lose less than 5%": [0.01] * 10,
+            "No change": [0.6 - 0.05 * index for index in range(10)],
+            "Gain less than 5%": [0.39 + 0.05 * index for index in range(10)],
+            "Gain more than 5%": [0.0] * 10,
+        },
+        "all": {
+            "Lose more than 5%": 0.0,
+            "Lose less than 5%": 0.01,
+            "No change": 0.375,
+            "Gain less than 5%": 0.615,
+            "Gain more than 5%": 0.0,
+        },
+    },
+    "wealth_decile": None,
+    "intra_wealth_decile": None,
+    "labor_supply_response": None,
+    "constituency_impact": None,
+    "local_authority_impact": None,
+    "congressional_district_impact": {
+        "districts": [
+            {
+                "district": "GA-05",
+                "average_household_income_change": 412.4,
+                "relative_household_income_change": 0.004,
+                "winner_percentage": 0.612,
+                "loser_percentage": 0.01,
+                "no_change_percentage": 0.378,
+                "population": 780_000.0,
+            },
+            {
+                "district": "GA-14",
+                "average_household_income_change": 210.0,
+                "relative_household_income_change": 0.003,
+                "winner_percentage": 0.55,
+                "loser_percentage": 0.02,
+                "no_change_percentage": 0.43,
+                "population": 765_000.0,
+            },
+        ]
+    },
+    "cliff_impact": None,
+}
+# The same result as API v1's economy route answers it: API v1 adds the
+# versions it ran as policyengine_bundle.
+GA_API_V1_RESULT = {
+    **GA_API_V2_RESULT,
+    "policyengine_bundle": {
+        "model_version": "2.2.2",
+        "policyengine_version": "6.20.0",
+        "data_version": REVISION,
+        "dataset": "hf://policyengine/populace-us/releases/microcosm-us-2024-local/"
+        "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/"
+        f"populace_us_2024_acs_local.h5@{REVISION}",
+        "dataset_sha256": "3ce781c4" + "0" * 56,
+    },
+}
+
+
+def report_item(report_id, run_id, *, status="succeeded", year=2027, error=None):
+    """A GET /v2/reports/{id} item (ReportItem in API v1's
+    fastapi_routes/v2/reports/response_models.py) for a Georgia report."""
+    result = copy.deepcopy(GA_API_V2_RESULT)
+    result["budget"]["state_tax_revenue_impact"] -= (year - 2027) * 10_000_000
+    return {
+        "id": report_id,
+        "country_id": "us",
+        "kind": "economy",
+        "label": None,
+        "description": None,
+        "dataset_independent_key": "economy:us:state/ga",
+        "year": year,
+        "region_code": "state/ga",
+        "dataset_name": DATASET_NAME,
+        "data_source": None,
+        "baseline_simulation": None,
+        "reform_simulation": None,
+        "options": {"include_cliffs": False},
+        "created_at": "2026-12-11T12:00:00Z",
+        "status": status,
+        "run": {
+            "id": run_id,
+            "status": status,
+            "country_package_version": "2.2.2",
+            "policyengine_version": "6.20.0",
+            "baseline_simulation_run_id": RUN_2027,
+            "reform_simulation_run_id": RUN_2028,
+            "error_message": error,
+            "created_at": "2026-12-11T12:00:00Z",
+            "started_at": None,
+            "completed_at": None,
+        },
+        "current_versions": {
+            "country_package_version": "2.2.2",
+            "policyengine_version": "6.20.0",
+        },
+        "result": result if status == "succeeded" else None,
+        "cliffs": None,
+    }
+
+
+def ok(result, status=200):
+    return Response(status, {"status": "ok", "message": None, "result": result})
+
+
+class Response:
+    def __init__(self, status, body):
+        self.status_code = status
+        self._body = body
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+
+class FakeSession:
+    """Auth0 and API v1: queued answers per (method, path), the last one
+    repeated. A request with no queued answer fails the test."""
+
+    def __init__(self, answers=None):
+        self.answers = {key: list(queue) for key, queue in (answers or {}).items()}
+        self.calls = []
+
+    def post(self, url, json, timeout):
+        return Response(200, {"access_token": "token-1", "expires_in": 86400})
+
+    def request(self, method, url, params, json, headers, timeout):
+        path = url.removeprefix("https://api.policyengine.org")
+        self.calls.append(
+            {"method": method, "path": path, "params": params, "json": json}
+        )
+        queue = self.answers.get((method, path)) or []
+        if not queue:
+            raise AssertionError(f"unexpected {method} {path}")
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, Exception):  # no response at all
+            raise answer
+        return answer
+
+    def made(self, method, path):
+        return [
+            call
+            for call in self.calls
+            if call["method"] == method and call["path"] == path
+        ]
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+        self.slept = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def api_with(session):
+    clock = Clock()
+    api = pa.PublicAPI(
+        "client-123", "secret-456", session=session, clock=clock, sleep=clock.sleep
+    )
+    return api, clock
+
+
+def _method(target, name):
+    """The function or method a test needs. Before it exists, the test fails
+    on this assertion rather than on an AttributeError."""
+    found = getattr(target, name, None)
+    assert found is not None, f"{name} is missing"
+    return found
+
+
+def _score_v2(api, reform, years):
+    """score() through API v2."""
+    parameters = inspect.signature(sv.score).parameters
+    assert "report_api" in parameters, "score() has no report_api"
+    return sv.score(api, reform, years, report_api="v2", **QUIET)
+
+
+CATALOG = ok(
+    {
+        "policyengine_version": "6.20.0",
+        "catalog_format": 2,
+        "model": {"id": MODEL_ID, "name": "policyengine-us", "description": None},
+    }
+)
+
+
+def _parameters(*names, missing=()):
+    return ok(
+        {
+            "policyengine_version": "6.20.0",
+            "catalog_format": 2,
+            "parameters": [
+                {
+                    "id": FLAT_RATE_ID if name == FLAT_RATE else f"id-{name}",
+                    "name": name,
+                }
+                for name in names
+            ],
+            "node_labels": {},
+            "missing_names": list(missing),
+        }
+    )
+
+
+# ============== client: API v2 policies ==============
+
+
+@pytest.mark.parametrize("stored_status", [201, 200])
+def test_api_v2_policy_names_each_parameter_by_its_catalog_id(stored_status):
+    # 200: the same content is stored already, and its ID comes back.
+    session = FakeSession(
+        {
+            ("GET", "/v2/model-catalog"): [CATALOG],
+            ("GET", "/v2/model-catalog/parameters"): [_parameters(FLAT_RATE)],
+            ("POST", "/v2/policies"): [
+                ok({"item": {"id": POLICY_UUID}}, status=stored_status)
+            ],
+        }
+    )
+    api, _ = api_with(session)
+    policy_id = _method(api, "create_v2_policy")("us", sv.policy_data(REFORM["reform"]))
+    assert policy_id == POLICY_UUID
+    (catalog_read,) = session.made("GET", "/v2/model-catalog")
+    assert catalog_read["params"] == {"country_id": "us"}
+    (parameter_read,) = session.made("GET", "/v2/model-catalog/parameters")
+    assert parameter_read["params"] == {
+        "country_id": "us",
+        "policyengine_version": "6.20.0",
+        "name": [FLAT_RATE],
+    }
+    (created,) = session.made("POST", "/v2/policies")
+    # Bound to the catalog version whose parameter IDs it names.
+    assert created["params"] == {"country_id": "us", "policyengine_version": "6.20.0"}
+    # Periods become UTC-midnight dates, as API v1's move of API v1 policies
+    # writes them, so a bill's policy matches its moved one.
+    assert created["json"] == {
+        "country_id": "us",
+        "tax_benefit_model_id": MODEL_ID,
+        "parameter_values": [
+            {
+                "parameter_id": FLAT_RATE_ID,
+                "value": 0.0449,
+                "start_date": "2027-01-01T00:00:00Z",
+                "end_date": "2100-12-31T00:00:00Z",
+            }
+        ],
+    }
+
+
+def test_api_v2_policy_stops_on_parameters_the_catalog_lacks():
+    session = FakeSession(
+        {
+            ("GET", "/v2/model-catalog"): [CATALOG],
+            ("GET", "/v2/model-catalog/parameters"): [_parameters(missing=[FLAT_RATE])],
+        }
+    )
+    api, _ = api_with(session)
+    create_v2_policy = _method(api, "create_v2_policy")
+    with pytest.raises(ValueError, match=FLAT_RATE):
+        create_v2_policy("us", sv.policy_data(REFORM["reform"]))
+    assert not session.made("POST", "/v2/policies")
+
+
+def test_api_v2_policy_asks_for_at_most_100_parameters_at_once():
+    names = [f"gov.states.ga.parameter_{index:03d}" for index in range(150)]
+    session = FakeSession(
+        {
+            ("GET", "/v2/model-catalog"): [CATALOG],
+            ("GET", "/v2/model-catalog/parameters"): [
+                _parameters(*names[:100]),
+                _parameters(*names[100:]),
+            ],
+            ("POST", "/v2/policies"): [ok({"item": {"id": POLICY_UUID}})],
+        }
+    )
+    api, _ = api_with(session)
+    _method(api, "create_v2_policy")(
+        "us", {name: {"2027-01-01.2100-12-31": 1} for name in names}
+    )
+    reads = session.made("GET", "/v2/model-catalog/parameters")
+    assert [read["params"]["name"] for read in reads] == [names[:100], names[100:]]
+    (created,) = session.made("POST", "/v2/policies")
+    assert [value["parameter_id"] for value in created["json"]["parameter_values"]] == [
+        f"id-{name}" for name in names
+    ]
+
+
+def test_a_refused_api_v2_policy_raises_with_the_refusal():
+    # 422 dynamic_parameters: the policy sets a model assumption.
+    session = FakeSession(
+        {
+            ("GET", "/v2/model-catalog"): [CATALOG],
+            ("GET", "/v2/model-catalog/parameters"): [_parameters(FLAT_RATE)],
+            ("POST", "/v2/policies"): [
+                Response(422, {"status": "error", "message": "sets dynamic parameters"})
+            ],
+        }
+    )
+    api, _ = api_with(session)
+    create_v2_policy = _method(api, "create_v2_policy")
+    with pytest.raises(pa.PublicAPIError) as refused:
+        create_v2_policy("us", sv.policy_data(REFORM["reform"]))
+    assert refused.value.status == 422
+    assert "sets dynamic parameters" in str(refused.value)
+
+
+# ============== client: API v2 economy reports ==============
+
+
+def test_api_v2_economy_report_is_created_then_read_until_its_run_succeeds():
+    path = f"/v2/reports/{REPORT_2027}"
+    session = FakeSession(
+        {
+            ("POST", "/v2/reports"): [
+                ok({"item": report_item(REPORT_2027, RUN_2027, status="pending")}, 201)
+            ],
+            ("GET", path): [
+                ok({"item": report_item(REPORT_2027, RUN_2027, status="pending")}),
+                ok({"item": report_item(REPORT_2027, RUN_2027, status="running")}),
+                ok({"item": report_item(REPORT_2027, RUN_2027)}),
+            ],
+        }
+    )
+    api, clock = api_with(session)
+    created = _method(api, "create_economy_report")(
+        "us", year=2027, region="state/ga", reform_policy_id=POLICY_UUID
+    )
+    assert created == (REPORT_2027, RUN_2027)
+    (request,) = session.made("POST", "/v2/reports")
+    assert request["params"] == {"country_id": "us"}
+    # An empty baseline is current law.
+    assert request["json"] == {
+        "kind": "economy",
+        "country_id": "us",
+        "year": 2027,
+        "region_code": "state/ga",
+        "baseline": {},
+        "reform": {"policy_id": POLICY_UUID},
+    }
+    item = _method(api, "economy_report")("us", REPORT_2027, RUN_2027)
+    assert item["result"]["budget"]["state_tax_revenue_impact"] == -697_000_000.0
+    reads = session.made("GET", path)
+    assert [read["params"] for read in reads] == [
+        {"country_id": "us", "run_id": RUN_2027}
+    ] * 3
+    assert clock.slept == [10, 10]
+
+
+def test_api_v2_economy_report_names_a_baseline_policy():
+    session = FakeSession(
+        {
+            ("POST", "/v2/reports"): [
+                ok({"item": report_item(REPORT_2027, RUN_2027, status="pending")}, 201)
+            ]
+        }
+    )
+    api, _ = api_with(session)
+    _method(api, "create_economy_report")(
+        "us",
+        year=2027,
+        region="state/ga",
+        reform_policy_id=POLICY_UUID,
+        baseline_policy_id=BASELINE_POLICY_UUID,
+    )
+    (request,) = session.made("POST", "/v2/reports")
+    assert request["json"]["baseline"] == {"policy_id": BASELINE_POLICY_UUID}
+
+
+def test_a_report_created_but_not_read_back_is_read_by_its_ids():
+    # 502 CreatedReportUnreadableResponse: the report and its run exist.
+    session = FakeSession(
+        {
+            ("POST", "/v2/reports"): [
+                Response(
+                    502,
+                    {
+                        "status": "error",
+                        "message": "created, but unreadable",
+                        "report_id": REPORT_2027,
+                        "run_id": RUN_2027,
+                    },
+                )
+            ]
+        }
+    )
+    api, _ = api_with(session)
+    created = _method(api, "create_economy_report")(
+        "us", year=2027, region="state/ga", reform_policy_id=POLICY_UUID
+    )
+    assert created == (REPORT_2027, RUN_2027)
+
+
+def test_api_v2_economy_report_raises_its_runs_error_when_it_fails():
+    session = FakeSession(
+        {
+            ("GET", f"/v2/reports/{REPORT_2027}"): [
+                ok(
+                    {
+                        "item": report_item(
+                            REPORT_2027,
+                            RUN_2027,
+                            status="failed",
+                            error="the worker ran out of memory",
+                        )
+                    }
+                )
+            ]
+        }
+    )
+    api, _ = api_with(session)
+    economy_report = _method(api, "economy_report")
+    with pytest.raises(pa.PublicAPIError, match="the worker ran out of memory"):
+        economy_report("us", REPORT_2027, RUN_2027)
+
+
+def test_api_v2_report_reads_retry_answers_that_say_nothing_about_the_run():
+    path = f"/v2/reports/{REPORT_2027}"
+    session = FakeSession(
+        {
+            ("GET", path): [
+                Response(503, {"status": "error", "message": "unavailable"}),
+                requests.exceptions.ConnectionError("reset"),
+                ok({"item": report_item(REPORT_2027, RUN_2027)}),
+            ]
+        }
+    )
+    api, clock = api_with(session)
+    item = _method(api, "economy_report")("us", REPORT_2027, RUN_2027)
+    assert item["run"]["status"] == "succeeded"
+    assert clock.slept == [15, 30]
+
+    always_502 = FakeSession(
+        {("GET", path): [Response(502, {"status": "error", "message": "bad gateway"})]}
+    )
+    api, _ = api_with(always_502)
+    with pytest.raises(pa.PublicAPIError, match="bad gateway"):
+        _method(api, "economy_report")("us", REPORT_2027, RUN_2027, max_retries=2)
+    assert len(always_502.made("GET", path)) == 3
+
+    gone = FakeSession(
+        {("GET", path): [Response(404, {"status": "error", "message": "no report"})]}
+    )
+    api, _ = api_with(gone)
+    economy_report = _method(api, "economy_report")
+    with pytest.raises(pa.PublicAPIError) as refused:
+        economy_report("us", REPORT_2027, RUN_2027)
+    assert refused.value.status == 404
+    assert len(gone.made("GET", path)) == 1
+
+
+def test_api_v2_report_reads_stop_at_the_deadline():
+    session = FakeSession(
+        {
+            ("GET", f"/v2/reports/{REPORT_2027}"): [
+                ok({"item": report_item(REPORT_2027, RUN_2027, status="running")})
+            ]
+        }
+    )
+    api, _ = api_with(session)
+    economy_report = _method(api, "economy_report")
+    with pytest.raises(pa.PublicAPIError, match="still running after 60s"):
+        economy_report("us", REPORT_2027, RUN_2027, timeout_seconds=60)
+
+
+def test_api_v2_report_ids_never_reach_a_path_unchecked():
+    api, _ = api_with(FakeSession())
+    economy_report = _method(api, "economy_report")
+    create_economy_report = _method(api, "create_economy_report")
+    with pytest.raises(ValueError):
+        economy_report("us", "../v1/report", RUN_2027)
+    with pytest.raises(ValueError):
+        create_economy_report(
+            "us", year=2027, region="state/ga/../x", reform_policy_id=POLICY_UUID
+        )
+
+
+# ============== client: team reports naming an API v2 report ==============
+
+
+def _item(association_id):
+    return ok({"item": {"id": association_id}})
+
+
+def test_team_reports_name_an_api_v2_report_and_its_run():
+    patch_path = f"/v2/team-reports/{EXISTING_UUID}"
+    session = FakeSession(
+        {
+            ("POST", "/v2/team-reports"): [_item(SAVED_UUID)],
+            ("PATCH", patch_path): [_item(EXISTING_UUID)],
+        }
+    )
+    api, _ = api_with(session)
+    saved = _method(api, "save_team_report")(
+        "us", report_id=REPORT_2027, current_run_id=RUN_2027, name="GA HB 12"
+    )
+    assert saved == SAVED_UUID
+    (created,) = session.made("POST", "/v2/team-reports")
+    assert created["json"] == {
+        "country_id": "us",
+        "report_id": REPORT_2027,
+        "current_run_id": RUN_2027,
+        "name": "GA HB 12",
+    }
+    repointed = _method(api, "repoint_team_report")(
+        "us", EXISTING_UUID, report_id=REPORT_2028, current_run_id=RUN_2028
+    )
+    assert repointed == EXISTING_UUID
+    (changed,) = session.made("PATCH", patch_path)
+    assert changed["json"] == {"report_id": REPORT_2028, "current_run_id": RUN_2028}
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"legacy_report_id": 601, "report_id": REPORT_2027, "current_run_id": RUN_2027},
+        {"report_id": REPORT_2027},
+        {"current_run_id": RUN_2027},
+        {},
+    ],
+    ids=["both kinds", "no run", "no report", "neither"],
+)
+def test_a_team_report_names_one_kind_of_report(reference):
+    api, _ = api_with(FakeSession())
+    save_team_report = _method(api, "save_team_report")
+    repoint_team_report = _method(api, "repoint_team_report")
+    with pytest.raises(ValueError):
+        save_team_report("us", **reference)
+    with pytest.raises(ValueError):
+        repoint_team_report("us", EXISTING_UUID, **reference)
+
+
+# ============== scoring through API v2 ==============
+
+
+class FakeAPI:
+    """API v1 and API v2 as score_via_api calls them, by method. Any other
+    call fails the test, as an unexpected path does in FakeSession."""
+
+    def __init__(self, failed_year=None, repoint_error=None, production=True):
+        self.calls = []
+        self.failed_year = failed_year
+        self.repoint_error = repoint_error
+        self.production = production
+        self.v2_policies = iter([POLICY_UUID, BASELINE_POLICY_UUID])
+        self.v2_reports = {2027: (REPORT_2027, RUN_2027), 2028: (REPORT_2028, RUN_2028)}
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise AssertionError(f"unexpected API call: {name}")
+
+    # API v1
+
+    def create_policy(self, country, data, label):
+        self.calls.append(("v1 policy", label))
+        return 98765
+
+    def economy(self, country, policy_id, baseline_id, region, year):
+        self.calls.append(("v1 economy", policy_id, baseline_id, region, year))
+        return copy.deepcopy(GA_API_V1_RESULT)
+
+    # API v2
+
+    def create_v2_policy(self, country, data):
+        self.calls.append(("v2 policy", data))
+        return next(self.v2_policies)
+
+    def create_economy_report(
+        self, country, *, year, region, reform_policy_id, baseline_policy_id=None
+    ):
+        self.calls.append(
+            ("v2 report", year, region, reform_policy_id, baseline_policy_id)
+        )
+        return self.v2_reports[year]
+
+    def economy_report(self, country, report_id, run_id):
+        self.calls.append(("v2 read", report_id, run_id))
+        year = 2027 if report_id == REPORT_2027 else 2028
+        if year == self.failed_year:
+            raise pa.PublicAPIError(
+                f"the API v2 report's run {run_id} failed: the worker ran out of memory"
+            )
+        return report_item(report_id, run_id, year=year)
+
+    # Team reports
+
+    def save_team_report(
+        self,
+        country,
+        legacy_report_id=None,
+        *,
+        report_id=None,
+        current_run_id=None,
+        name=None,
+        description=None,
+        source_note=None,
+    ):
+        self.calls.append(("saved", legacy_report_id, report_id, current_run_id))
+        return SAVED_UUID
+
+    def repoint_team_report(
+        self,
+        country,
+        report_uuid,
+        legacy_report_id=None,
+        *,
+        report_id=None,
+        current_run_id=None,
+        name=None,
+        description=None,
+        source_note=None,
+    ):
+        self.calls.append(
+            ("repointed", report_uuid, legacy_report_id, report_id, current_run_id)
+        )
+        if self.repoint_error:
+            raise pa.PublicAPIError("refused", self.repoint_error)
+        return report_uuid
+
+    def delete_team_report(self, country, report_uuid):
+        self.calls.append(("deleted", report_uuid))
+        return True
+
+    report_url = staticmethod(pa.PublicAPI.report_url)
+
+    def kinds(self):
+        return [call[0] for call in self.calls]
+
+
+def test_api_v2_scoring_creates_a_policy_and_an_economy_report_per_year():
+    api = FakeAPI()
+    scored = _score_v2(api, REFORM, [2028, 2027])
+    assert api.calls == [
+        ("v2 policy", sv.policy_data(REFORM["reform"])),
+        ("v2 report", 2027, "state/ga", POLICY_UUID, None),
+        ("v2 read", REPORT_2027, RUN_2027),
+        ("v2 report", 2028, "state/ga", POLICY_UUID, None),
+        ("v2 read", REPORT_2028, RUN_2028),
+    ]
+    assert scored["years"] == [2027, 2028]
+    assert scored["report_api"] == "v2"
+    assert scored["policy_id"] == POLICY_UUID
+    assert scored["baseline_policy_id"] is None
+    # The latest year's report and run, which the team report names.
+    assert (scored["report_id"], scored["run_id"]) == (REPORT_2028, RUN_2028)
+    assert scored["reports_by_year"] == {
+        2027: {"report_id": REPORT_2027, "run_id": RUN_2027},
+        2028: {"report_id": REPORT_2028, "run_id": RUN_2028},
+    }
+    assert scored["app_report_id"] is None and scored["app_report_url"] is None
+    revenue = {
+        year: impacts["budgetaryImpact"]["stateRevenueImpact"]
+        for year, impacts in scored["impacts_by_year"].items()
+    }
+    assert revenue == {2027: -697_000_000.0, 2028: -707_000_000.0}
+    assert scored["dataset"]["name"] == DATASET_NAME
+
+
+def test_api_v2_scoring_over_a_baseline_policy_names_it_in_each_report():
+    api = FakeAPI()
+    reform = {**REFORM, "baseline": BASELINE}
+    scored = _score_v2(api, reform, [2027])
+    assert api.calls[:3] == [
+        ("v2 policy", sv.policy_data(REFORM["reform"])),
+        ("v2 policy", sv.policy_data(BASELINE)),
+        ("v2 report", 2027, "state/ga", POLICY_UUID, BASELINE_POLICY_UUID),
+    ]
+    assert scored["baseline_policy_id"] == BASELINE_POLICY_UUID
+
+
+def test_map_result_reads_an_api_v2_economy_result():
+    item = report_item(REPORT_2027, RUN_2027)
+    dataset = _method(sv, "dataset_from_report")(item)
+    assert dataset == {
+        "name": DATASET_NAME,
+        "version": REVISION,
+        "revision": REVISION,
+        "sha256": None,
+        "model_version": "2.2.2",
+        "uri": None,
+    }
+    through_v2 = sv.map_result(item["result"], "ga", dataset)
+    through_v1 = sv.map_result(copy.deepcopy(GA_API_V1_RESULT), "ga")
+    # The same numbers; only the dataset tags differ, since API v2 names its
+    # dataset by the catalog's name.
+    for impacts in (through_v1, through_v2):
+        impacts.pop("computedAt")
+    assert through_v1.pop("districtCongress") == 119
+    assert "districtCongress" not in through_v2
+    assert through_v2 == through_v1
+    assert through_v2["districtImpacts"]["GA-5"]["avgBenefit"] == 412.0
+    assert through_v2["districtDatasetRevision"] == REVISION
+
+
+def test_an_api_v2_record_keeps_its_policy_ids_in_model_notes():
+    scored = _score_v2(FakeAPI(), REFORM, [2027, 2028])
+    record = sv.record_for(REFORM, scored, BASELINE, multi_year=True)
+    # reform_impacts.policy_id is an integer column for API v1 policy numbers.
+    assert record["policy_id"] is None
+    assert record["dataset_name"] == DATASET_NAME
+    assert record["dataset_version"] == REVISION
+    assert record["policyengine_us_version"] == "2.2.2"
+    notes = record["model_notes"]
+    assert notes["scored_via"] == "api_v2"
+    assert notes["policy_id"] == POLICY_UUID
+    assert notes["baseline_policy_id"] is None
+    assert (notes["report_id"], notes["run_id"]) == (REPORT_2028, RUN_2028)
+    assert notes["dataset_uri"] is None and notes["dataset_sha256"] is None
+    assert notes["impacts_by_year"]["2027"]["datasetName"] == DATASET_NAME
+    assert notes["impacts_by_year"]["2028"]["datasetVersion"] == REVISION
+
+
+def test_api_v2_save_report_names_the_report_and_its_run():
+    api = FakeAPI()
+    scored = _score_v2(api, REFORM, [2027, 2028])
+    saved = sv.save_report(api, scored, **QUIET)
+    assert api.calls[-1] == ("saved", None, REPORT_2028, RUN_2028)
+    assert saved == {
+        "report_id": REPORT_2028,
+        "app_report_id": SAVED_UUID,
+        "app_report_url": f"https://policyengine.org/us/report/{SAVED_UUID}",
+    }
+
+    api = FakeAPI()
+    scored = _score_v2(api, REFORM, [2027])
+    repointed = sv.save_report(api, scored, existing=EXISTING_UUID, **QUIET)
+    assert api.calls[-1] == ("repointed", EXISTING_UUID, None, REPORT_2027, RUN_2027)
+    assert repointed["app_report_id"] == EXISTING_UUID
+    # API v2 reports are made by scoring: no API v1 simulation or report.
+    assert "saved" not in api.kinds()
+
+    api = FakeAPI(repoint_error=404)
+    scored = _score_v2(api, REFORM, [2027])
+    replaced = sv.save_report(api, scored, existing=EXISTING_UUID, **QUIET)
+    assert api.calls[-1] == ("saved", None, REPORT_2027, RUN_2027)
+    assert replaced["app_report_id"] == SAVED_UUID
+
+    # 400: a team report the move of API v1 report outputs hasn't reached
+    # refuses an API v2 report; whether to save a new one is Anthony's call.
+    api = FakeAPI(repoint_error=400)
+    scored = _score_v2(api, REFORM, [2027])
+    with pytest.raises(pa.PublicAPIError):
+        sv.save_report(api, scored, existing=EXISTING_UUID, **QUIET)
+    assert "saved" not in api.kinds()
+
+
+# ============== the TRACKER_REPORT_API setting ==============
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, "v1"), ("", "v1"), ("v1", "v1"), ("v2", "v2"), ("paused", "paused")],
+)
+def test_the_report_api_setting_takes_v1_v2_or_paused(value, expected):
+    assert _method(sv, "report_api_setting")(value) == expected
+
+
+@pytest.mark.parametrize("value", ["V2", "v3", "api_v2", " v2"])
+def test_any_other_report_api_setting_is_refused(value):
+    report_api_setting = _method(sv, "report_api_setting")
+    with pytest.raises(ValueError, match="TRACKER_REPORT_API"):
+        report_api_setting(value)
+
+
+class Table:
+    """A Supabase table that records every write; a bill has no report link
+    yet."""
+
+    def __init__(self, database, name):
+        self.database, self.name, self.operation = database, name, None
+
+    def select(self, columns):
+        self.operation = "select"
+        return self
+
+    def eq(self, column, value):
+        return self
+
+    def upsert(self, row, **kwargs):
+        self.operation = "upsert"
+        return self
+
+    def update(self, data):
+        self.operation = "update"
+        return self
+
+    def execute(self):
+        if self.operation != "select":
+            self.database.writes.append((self.name, self.operation))
+        return types.SimpleNamespace(data=[])
+
+
+class Database:
+    def __init__(self):
+        self.writes = []
+
+    def table(self, name):
+        return Table(self, name)
+
+
+def _cli(monkeypatch, api, database=None):
+    monkeypatch.setattr(sv.PublicAPI, "from_env", classmethod(lambda cls: api))
+    if database is not None:
+        monkeypatch.setitem(
+            sys.modules,
+            "supabase",
+            types.SimpleNamespace(create_client=lambda *args: database),
+        )
+        monkeypatch.setenv("SUPABASE_URL", "https://example.invalid")
+        monkeypatch.setenv("SUPABASE_KEY", "test")
+
+
+def _reform_file(tmp_path):
+    reform_file = tmp_path / "reform.json"
+    reform_file.write_text(json.dumps({**REFORM, "_stored_baseline_params": BASELINE}))
+    return reform_file
+
+
+def _run(argv):
+    """main()'s exit code, an argparse refusal included."""
+    try:
+        return sv.main(argv)
+    except SystemExit as stop:
+        return stop.code
+
+
+def test_scoring_uses_api_v1_when_the_setting_is_unset(monkeypatch, tmp_path):
+    reform_file = str(_reform_file(tmp_path))
+    # (TRACKER_REPORT_API, --report-api, the API that scores)
+    cases = [
+        (None, None, "v1"),
+        ("v1", None, "v1"),
+        ("v2", None, "v2"),
+        ("v2", "v1", "v1"),
+        (None, "v2", "v2"),
+    ]
+    for setting, option, expected in cases:
+        if setting is None:
+            monkeypatch.delenv("TRACKER_REPORT_API", raising=False)
+        else:
+            monkeypatch.setenv("TRACKER_REPORT_API", setting)
+        api = FakeAPI()
+        _cli(monkeypatch, api)
+        argv = ["--reform-json", reform_file, "--year", "2027"]
+        if option is not None:
+            argv += ["--report-api", option]
+        case = f"setting {setting}, option {option}"
+        assert _run(argv) == 0, case
+        assert {kind.split()[0] for kind in api.kinds()} == {expected}, case
+
+
+@pytest.mark.parametrize("through", ["setting", "option"])
+def test_paused_setting_refuses_runs_that_save_or_write(
+    monkeypatch, capsys, tmp_path, through
+):
+    def no_client(cls):
+        raise AssertionError("the API client was made")
+
+    def no_database(*args):
+        raise AssertionError("Supabase was opened")
+
+    paused = []
+    if through == "setting":
+        monkeypatch.setenv("TRACKER_REPORT_API", "paused")
+    else:
+        paused = ["--report-api", "paused"]
+    monkeypatch.setattr(sv.PublicAPI, "from_env", classmethod(no_client))
+    monkeypatch.setitem(
+        sys.modules, "supabase", types.SimpleNamespace(create_client=no_database)
+    )
+    for flag in ("--write", "--save-report", "--delete-report"):
+        assert _run(["--reform-id", "ga-hb12-2027", flag, *paused]) == 2, flag
+        assert "TRACKER_REPORT_API is paused" in capsys.readouterr().err, flag
+
+    # A run that only scores still scores, through API v1.
+    api = FakeAPI()
+    _cli(monkeypatch, api)
+    argv = ["--reform-json", str(_reform_file(tmp_path)), "--year", "2027", *paused]
+    assert _run(argv) == 0
+    assert api.kinds() == ["v1 policy", "v1 economy"]
+
+
+def test_api_v2_scoring_stops_when_a_run_fails(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRACKER_REPORT_API", "v2")
+    api, database = FakeAPI(failed_year=2028), Database()
+    _cli(monkeypatch, api, database)
+    argv = [
+        "--reform-json", str(_reform_file(tmp_path)), "--year", "2027",
+        "--multi-year", "--through", "2028", "--write",
+    ]  # fmt: skip
+    with pytest.raises(pa.PublicAPIError, match="the worker ran out of memory"):
+        _run(argv)
+    assert "saved" not in api.kinds() and "repointed" not in api.kinds()
+    assert database.writes == []
+
+
+def test_an_api_v2_write_run_links_the_bill_to_its_team_report(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRACKER_REPORT_API", "v2")
+    api, database = FakeAPI(), Database()
+    _cli(monkeypatch, api, database)
+    out_file = tmp_path / "out.json"
+    argv = [
+        "--reform-json", str(_reform_file(tmp_path)), "--year", "2027", "--write",
+        "--output", str(out_file),
+    ]  # fmt: skip
+    assert _run(argv) == 0
+    assert api.calls[-1] == ("saved", None, REPORT_2027, RUN_2027)
+    assert ("reform_impacts", "upsert") in database.writes
+    assert ("research", "update") in database.writes
+    written = json.loads(out_file.read_text())
+    assert written["app_report_id"] == SAVED_UUID
+    assert written["record"]["model_notes"]["report_id"] == REPORT_2027
+
+
+# ============== score-via-api.yml ==============
+
+
+def _run_step():
+    assert WORKFLOW.is_file(), f"{WORKFLOW.name} is missing"
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    (job,) = workflow["jobs"].values()
+    (step,) = [
+        step for step in job["steps"] if "PUBLIC_API_CLIENT_ID" in step.get("env", {})
+    ]
+    return workflow, step
+
+
+def test_workflow_passes_the_repository_variable_to_production_runs():
+    _, step = _run_step()
+    # Production runs read the repository variable (unset means API v1);
+    # staging runs read the input. Never inline in the shell script.
+    assert step["env"]["TRACKER_REPORT_API"] == (
+        "${{ inputs.api_environment == 'staging' && inputs.staging_report_api "
+        "|| vars.TRACKER_REPORT_API }}"
+    )
+    assert "vars." not in step["run"] and "--report-api" not in step["run"]
+
+
+def test_workflow_staging_runs_take_the_report_api_input():
+    workflow, _ = _run_step()
+    triggers = workflow.get("on", workflow.get(True))
+    staging_input = triggers["workflow_dispatch"]["inputs"]["staging_report_api"]
+    assert staging_input["type"] == "choice"
+    assert staging_input["options"] == ["v1", "v2"]
+    assert staging_input["default"] == "v1"
+    (job,) = workflow["jobs"].values()
+    (check,) = [step for step in job["steps"] if step.get("name") == "Check inputs"]
+    assert check["env"]["STAGING_REPORT_API"] == "${{ inputs.staging_report_api }}"
+    # A production run names its API through the repository variable only.
+    assert "staging_report_api is for staging runs" in check["run"]
