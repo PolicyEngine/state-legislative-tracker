@@ -12,6 +12,8 @@ import importlib
 import importlib.util
 import inspect
 import json
+import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -435,6 +437,26 @@ def test_a_bracket_policy_finds_its_parameters_in_the_catalog():
     assert parameter_read["params"]["name"] == names
 
 
+def test_api_v2_policy_refuses_a_period_that_ends_before_it_starts():
+    session = FakeSession(
+        {
+            ("GET", "/v2/model-catalog"): [CATALOG],
+            ("GET", "/v2/model-catalog/parameters"): [_parameters(FLAT_RATE)],
+            ("POST", "/v2/policies"): [ok({"item": {"id": POLICY_UUID}}, status=201)],
+        }
+    )
+    api, _ = api_with(session)
+    create_v2_policy = _method(api, "create_v2_policy")
+    with pytest.raises(ValueError, match="ends before it starts"):
+        create_v2_policy("us", {FLAT_RATE: {"2028-01-01.2027-12-31": 0.0449}})
+    assert not session.made("POST", "/v2/policies")
+    # A period of one day is allowed.
+    create_v2_policy("us", {FLAT_RATE: {"2027-01-01.2027-01-01": 0.0449}})
+    (created,) = session.made("POST", "/v2/policies")
+    (value,) = created["json"]["parameter_values"]
+    assert value["start_date"] == value["end_date"] == "2027-01-01T00:00:00Z"
+
+
 def test_api_v2_policy_asks_for_at_most_100_parameters_at_once():
     names = [f"gov.states.ga.parameter_{index:03d}" for index in range(150)]
     session = FakeSession(
@@ -642,6 +664,31 @@ def test_api_v2_report_reads_retry_answers_that_say_nothing_about_the_run():
         economy_report("us", REPORT_2027, RUN_2027)
     assert refused.value.status == 404
     assert len(gone.made("GET", path)) == 1
+
+
+def test_api_v2_report_reads_count_only_unusable_answers_in_a_row():
+    # A read that says the run is still going starts the count again, so
+    # two unusable answers either side of it stay within max_retries=2.
+    path = f"/v2/reports/{REPORT_2027}"
+    unavailable = Response(503, {"status": "error", "message": "unavailable"})
+    running = ok({"item": report_item(REPORT_2027, RUN_2027, status="running")})
+    session = FakeSession(
+        {
+            ("GET", path): [
+                unavailable,
+                unavailable,
+                running,
+                unavailable,
+                unavailable,
+                ok({"item": report_item(REPORT_2027, RUN_2027)}),
+            ]
+        }
+    )
+    api, clock = api_with(session)
+    economy_report = _method(api, "economy_report")
+    item = economy_report("us", REPORT_2027, RUN_2027, max_retries=2)
+    assert item["run"]["status"] == "succeeded"
+    assert clock.slept == [15, 30, 10, 15, 30]
 
 
 class NotJSON:
@@ -937,6 +984,30 @@ def test_api_v2_scoring_over_a_baseline_policy_names_it_in_each_report():
         ("v2 report", 2027, "state/ga", POLICY_UUID, BASELINE_POLICY_UUID),
     ]
     assert scored["baseline_policy_id"] == BASELINE_POLICY_UUID
+
+
+def test_api_v2_scores_tag_districts_with_the_dataset_they_were_scored_on():
+    # The map reads districtCongress to know which Congress's districts it
+    # shows; it comes from the run's dataset, which the result doesn't name.
+    scored = _score_v2(FakeAPI(), REFORM, [2027])
+    impacts = scored["impacts_by_year"][2027]
+    assert impacts["districtImpacts"]
+    assert impacts["districtCongress"] == 119
+    assert impacts["districtDatasetRevision"] == REVISION
+
+
+def test_api_v2_scoring_stops_on_a_run_that_succeeds_with_no_result():
+    api = FakeAPI()
+
+    def economy_report(country, report_id, run_id):
+        api.calls.append(("v2 read", report_id, run_id))
+        return {**report_item(report_id, run_id), "result": None}
+
+    api.economy_report = economy_report
+    with pytest.raises(pa.PublicAPIError, match="succeeded with no result"):
+        _score_v2(api, REFORM, [2027, 2028])
+    # The run stops at the first year: no other report is made.
+    assert api.kinds() == ["v2 policy", "v2 report", "v2 read"]
 
 
 def test_policy_data_names_brackets_as_the_models_do():
@@ -1392,3 +1463,45 @@ def test_workflow_staging_runs_take_the_report_api_input():
     assert check["env"]["STAGING_REPORT_API"] == "${{ inputs.staging_report_api }}"
     # A production run names its API through the repository variable only.
     assert "staging_report_api is for staging runs" in check["run"]
+
+
+def _check_inputs(**inputs):
+    """Run the workflow's Check inputs step with a score run's inputs,
+    changed by inputs."""
+    workflow, _ = _run_step()
+    (job,) = workflow["jobs"].values()
+    (check,) = [step for step in job["steps"] if step.get("name") == "Check inputs"]
+    environment = {
+        "PATH": os.environ["PATH"],
+        "ACTION": "score",
+        "API_ENVIRONMENT": "production",
+        "REFORM_ID": REFORM["id"],
+        "YEAR": "",
+        "MULTI_YEAR": "false",
+        "THROUGH": "",
+        "SAVE_REPORT": "false",
+        "APPLY": "false",
+        "STAGING_REPORT_API": "v1",
+        **inputs,
+    }
+    return subprocess.run(
+        ["bash", "-c", check["run"]],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("api_environment", "staging_report_api", "refused"),
+    [("production", "v2", True), ("production", "v1", False), ("staging", "v2", False)],
+)
+def test_workflow_refuses_staging_report_api_v2_on_production(
+    api_environment, staging_report_api, refused
+):
+    finished = _check_inputs(
+        API_ENVIRONMENT=api_environment, STAGING_REPORT_API=staging_report_api
+    )
+    assert (finished.returncode != 0) == refused, finished.stdout
+    assert ("staging_report_api is for staging runs" in finished.stdout) == refused
