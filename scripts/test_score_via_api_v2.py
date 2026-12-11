@@ -1,9 +1,10 @@
 """Tests for scoring a bill through API v2: public_api.py's /v2/policies,
 /v2/reports and /v2/team-reports calls, score_via_api.py's API v2 path and
 the TRACKER_REPORT_API setting, and score-via-api.yml. Everything is faked:
-no network, no credential.
+no network, no credential. numpy and python-dotenv are needed because
+score_via_api.py reads compute_impacts.py's list of state datasets.
 
-    uv run --with pytest --with requests --with pyyaml pytest scripts/test_score_via_api_v2.py
+    uv run --with pytest --with requests --with pyyaml --with numpy --with python-dotenv pytest scripts/test_score_via_api_v2.py
 """
 
 import copy
@@ -42,8 +43,14 @@ REPORT_2028 = "5a7c9e1f-3b4d-4e6f-8a8b-0c2d4e6f8a0b"
 RUN_2028 = "6b8d0f2a-4c5e-4f7a-9b9c-1d3e5f7a9b1c"
 SAVED_UUID = "7c9e1a3b-5d6f-4a8b-8cad-2e4f6a8b0c2d"
 EXISTING_UUID = "8d0f2b4c-6e7a-4b9c-9dbe-3f5a7b9c1d3e"
+# The model catalog's name for the dataset an API v2 report runs on.
 DATASET_NAME = "populace_us_2024_acs_local"
+# That file's Hugging Face commit, which an API v2 state run reports as its
+# data_version. compute_impacts.STATE_DATASETS lists it as the revision of
+# the ACS local-area release below, the dataset API v1's economy route names.
 REVISION = "28f355b8931d14fd9705ebe818554f578f1719d6"
+TRACKER_DATASET_NAME = "microcosm-us-2024-local"
+TRACKER_DATASET_VERSION = "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
 REFORM = {
     "id": "ga-hb12-2027",
     "state": "GA",
@@ -574,6 +581,33 @@ def test_api_v2_report_reads_retry_answers_that_say_nothing_about_the_run():
     assert len(gone.made("GET", path)) == 1
 
 
+class NotJSON:
+    """A 200 answer whose body isn't JSON, as a proxy's page would be."""
+
+    status_code = 200
+    text = "<html>upstream starting</html>"
+
+    def json(self):
+        raise ValueError("not JSON")
+
+
+def test_api_v2_report_reads_retry_a_200_that_names_no_run():
+    path = f"/v2/reports/{REPORT_2027}"
+    session = FakeSession(
+        {
+            ("GET", path): [
+                NotJSON(),
+                Response(200, {"status": "ok"}),
+                ok({"item": report_item(REPORT_2027, RUN_2027)}),
+            ]
+        }
+    )
+    api, clock = api_with(session)
+    item = _method(api, "economy_report")("us", REPORT_2027, RUN_2027)
+    assert item["run"]["status"] == "succeeded"
+    assert clock.slept == [15, 30]
+
+
 def test_api_v2_report_reads_stop_at_the_deadline():
     session = FakeSession(
         {
@@ -779,7 +813,7 @@ def test_api_v2_scoring_creates_a_policy_and_an_economy_report_per_year():
         for year, impacts in scored["impacts_by_year"].items()
     }
     assert revenue == {2027: -697_000_000.0, 2028: -707_000_000.0}
-    assert scored["dataset"]["name"] == DATASET_NAME
+    assert scored["dataset"]["name"] == TRACKER_DATASET_NAME
 
 
 def test_api_v2_scoring_over_a_baseline_policy_names_it_in_each_report():
@@ -797,9 +831,11 @@ def test_api_v2_scoring_over_a_baseline_policy_names_it_in_each_report():
 def test_map_result_reads_an_api_v2_economy_result():
     item = report_item(REPORT_2027, RUN_2027)
     dataset = _method(sv, "dataset_from_report")(item)
+    # The run's revision is a dataset the tracker lists, so it is named as
+    # API v1's economy route names it, not by the catalog's name.
     assert dataset == {
-        "name": DATASET_NAME,
-        "version": REVISION,
+        "name": TRACKER_DATASET_NAME,
+        "version": TRACKER_DATASET_VERSION,
         "revision": REVISION,
         "sha256": None,
         "model_version": "2.2.2",
@@ -807,15 +843,49 @@ def test_map_result_reads_an_api_v2_economy_result():
     }
     through_v2 = sv.map_result(item["result"], "ga", dataset)
     through_v1 = sv.map_result(copy.deepcopy(GA_API_V1_RESULT), "ga")
-    # The same numbers; only the dataset tags differ, since API v2 names its
-    # dataset by the catalog's name.
+    # The same numbers and the same district tags.
     for impacts in (through_v1, through_v2):
         impacts.pop("computedAt")
-    assert through_v1.pop("districtCongress") == 119
-    assert "districtCongress" not in through_v2
     assert through_v2 == through_v1
+    assert through_v2["districtCongress"] == 119
     assert through_v2["districtImpacts"]["GA-5"]["avgBenefit"] == 412.0
     assert through_v2["districtDatasetRevision"] == REVISION
+
+    # A dataset the tracker doesn't list keeps the catalog's name.
+    other_revision = "0123456789abcdef0123456789abcdef01234567"
+    item["result"]["data_version"] = other_revision
+    dataset = _method(sv, "dataset_from_report")(item)
+    assert (dataset["name"], dataset["version"], dataset["revision"]) == (
+        DATASET_NAME,
+        other_revision,
+        other_revision,
+    )
+    # No Congress is claimed for a dataset the tracker doesn't know.
+    assert "districtCongress" not in sv.map_result(item["result"], "ga", dataset)
+
+
+def test_an_api_v2_score_reruns_on_the_dataset_it_was_scored_on():
+    import compute_impacts
+
+    through_v2 = sv.record_for(
+        REFORM, _score_v2(FakeAPI(), REFORM, [2027]), BASELINE, multi_year=False
+    )
+    api_v1 = FakeAPI()
+    through_v1 = sv.record_for(
+        REFORM,
+        sv.score(api_v1, REFORM, [2027], log=lambda *args: None),
+        BASELINE,
+        multi_year=False,
+    )
+    for field in ("dataset_name", "dataset_version"):
+        assert through_v2[field] == through_v1[field], field
+    # compute_impacts keeps a recompute, or a further year, on the stored
+    # score's dataset: the ACS local-area release, not the 2026 files.
+    source, how = compute_impacts.stored_state_dataset_source(
+        through_v2["dataset_name"], through_v2["dataset_version"]
+    )
+    assert source == compute_impacts.state_dataset_source("acs-local-766b7c7")
+    assert how == "matched on its version"
 
 
 def test_an_api_v2_record_keeps_its_policy_ids_in_model_notes():
@@ -823,8 +893,8 @@ def test_an_api_v2_record_keeps_its_policy_ids_in_model_notes():
     record = sv.record_for(REFORM, scored, BASELINE, multi_year=True)
     # reform_impacts.policy_id is an integer column for API v1 policy numbers.
     assert record["policy_id"] is None
-    assert record["dataset_name"] == DATASET_NAME
-    assert record["dataset_version"] == REVISION
+    assert record["dataset_name"] == TRACKER_DATASET_NAME
+    assert record["dataset_version"] == TRACKER_DATASET_VERSION
     assert record["policyengine_us_version"] == "2.2.2"
     notes = record["model_notes"]
     assert notes["scored_via"] == "api_v2"
@@ -832,8 +902,8 @@ def test_an_api_v2_record_keeps_its_policy_ids_in_model_notes():
     assert notes["baseline_policy_id"] is None
     assert (notes["report_id"], notes["run_id"]) == (REPORT_2028, RUN_2028)
     assert notes["dataset_uri"] is None and notes["dataset_sha256"] is None
-    assert notes["impacts_by_year"]["2027"]["datasetName"] == DATASET_NAME
-    assert notes["impacts_by_year"]["2028"]["datasetVersion"] == REVISION
+    assert notes["impacts_by_year"]["2027"]["datasetName"] == TRACKER_DATASET_NAME
+    assert notes["impacts_by_year"]["2028"]["datasetVersion"] == TRACKER_DATASET_VERSION
 
 
 def test_api_v2_save_report_names_the_report_and_its_run():
