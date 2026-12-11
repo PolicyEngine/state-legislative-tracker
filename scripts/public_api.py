@@ -833,3 +833,22 @@ class PublicAPI:
                 status,
                 payload,
             )
+
+    def team_report(self, country: str, report_uuid: str) -> dict | None:
+        """A team report this client created (GET /v2/team-reports/{uuid}):
+        the association, naming an API v1 report (legacy_report_id), an API
+        v2 report (report_id, with current_run_id) or, once API v1's move of
+        saved records has reached it, both. None when API v1 has no team
+        report of this client with that ID (404: it is gone, or another
+        client's); any other refusal raises."""
+        country_id = _country(country)
+        path = f"/v2/team-reports/{_resource_id(report_uuid, 'report_uuid')}"
+        try:
+            payload = self._ok(
+                "GET", path, ok=(200,), params={"country_id": country_id}
+            )
+        except PublicAPIError as error:
+            if error.status == 404:
+                return None
+            raise
+        return payload["result"]["item"]
