@@ -84,8 +84,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      # pypdf reads a PDF bill's text for the model (--records-dir).
       - name: Install dependencies
-        run: pip install supabase pyyaml requests
+        run: pip install supabase pyyaml requests pypdf
 
       - name: Pick bills
         id: pick

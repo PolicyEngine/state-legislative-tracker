@@ -321,6 +321,63 @@ def test_write_records_writes_each_full_row(tmp_path):
     assert json.loads(paths[0].read_text()) == rows[0]
 
 
+# The bill's text, saved for the model next to its record.
+
+
+def text_row(**extra):
+    return {**bill(5, number="HB 62", state="UT", session="2027"),
+            "bill_text_url": "https://le.utah.gov/Session/2027/bills/introduced/HB0062.pdf", **extra}
+
+
+def test_write_records_saves_the_bill_text_for_the_model(tmp_path, capsys):
+    row = text_row()
+    fetched = []
+
+    def fetch(url):
+        fetched.append(url)
+        return {"text": "Be it enacted by the Legislature of the state of Utah: Section 1.",
+                "sha256": "x", "source": "bill_text", "complete": True}
+
+    paths = sel.write_records(SelectorDB({"processed_bills": [row]}), [row], tmp_path, NOW, fetch_text=fetch)
+    assert [p.name for p in paths] == ["5.json"]
+    assert fetched == [row["bill_text_url"]]
+    saved = (tmp_path / "5.txt").read_text()
+    assert saved.startswith(f"Source: {row['bill_text_url']}\nRead: 2027-01-20T14:00:00+00:00")
+    assert "Complete: yes\n\nBe it enacted by the Legislature of the state of Utah: Section 1.\n" in saved
+    assert "saved 65 characters of bill text" in capsys.readouterr().out
+
+
+def test_an_excerpt_says_so(tmp_path):
+    row = text_row()
+    path = sel.write_bill_text(row, tmp_path, NOW, fetch=lambda url: {"text": "Section 1.", "complete": False})
+    assert "Complete: no: the download or the PDF's pages stopped early" in path.read_text()
+
+
+def test_the_text_is_tried_twice(tmp_path, capsys):
+    row = text_row()
+    answers = [None, {"text": "Section 1. The rate is 4.4%.", "complete": True}]
+    path = sel.write_bill_text(row, tmp_path, NOW, fetch=lambda url: answers.pop(0), wait=0)
+    assert path == tmp_path / "5.txt" and answers == []
+    calls = []
+    assert sel.write_bill_text(row, tmp_path / "none", NOW, fetch=lambda url: calls.append(url), wait=0) is None
+    assert len(calls) == sel.TEXT_TRIES
+    assert "couldn't read the bill text" in capsys.readouterr().out
+    assert not (tmp_path / "none").exists()
+
+
+def test_no_url_means_no_fetch_and_no_text(tmp_path):
+    row = text_row(bill_text_url=None)
+    assert sel.write_bill_text(row, tmp_path, NOW, fetch=lambda url: pytest.fail("fetched")) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_text_is_read_whole(monkeypatch):
+    calls = []
+    monkeypatch.setattr(sel, "fetch_bill_text", lambda url, **kw: calls.append((url, kw)))
+    sel._read_whole_text("https://x")
+    assert calls == [("https://x", {"max_pdf_chars": None})]
+
+
 # Item 2: a failed run that left its research row in review is retried.
 
 ORPHAN = {"auto_encode_status": "failed", "auto_encode_attempts": 1,
