@@ -576,13 +576,14 @@ def baseline_values(reform: dict) -> dict | None:
     if reform.get("baseline"):
         return {k: v for k, v in reform["baseline"].items() if k in reform["reform"]}
     try:
-        from policyengine_us import CountryTaxBenefitSystem
-
+        # The tree policy_data reads bracket names from, built once.
+        params = _model_parameters()
         from compute_impacts import _period_start, _plain, _resolve_parameter
     except Exception:
+        params = None
+    if params is None:
         print("  Warning: policyengine-us isn't installed; baseline_params left empty")
         return None
-    params = CountryTaxBenefitSystem().parameters
     values = {}
     for path, periods in reform["reform"].items():
         if path.startswith("_"):
