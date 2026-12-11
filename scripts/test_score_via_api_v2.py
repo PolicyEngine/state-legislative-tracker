@@ -50,6 +50,8 @@ DATASET_NAME = "populace_us_2024_acs_local"
 # the ACS local-area release below, the dataset API v1's economy route names.
 REVISION = "28f355b8931d14fd9705ebe818554f578f1719d6"
 TRACKER_DATASET_NAME = "microcosm-us-2024-local"
+# A later build's commit, which STATE_DATASETS doesn't list.
+OTHER_REVISION = "0123456789abcdef0123456789abcdef01234567"
 TRACKER_DATASET_VERSION = "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z"
 REFORM = {
     "id": "ga-hb12-2027",
@@ -523,6 +525,28 @@ def test_a_report_created_but_not_read_back_is_read_by_its_ids():
     assert created == (REPORT_2027, RUN_2027)
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Response(502, {"status": "error", "message": "the service answered badly"}),
+        Response(503, {"status": "error", "message": "the run failed to start"}),
+        Response(422, {"status": "error", "message": "unknown region"}),
+    ],
+    ids=["502 without IDs", "503", "422"],
+)
+def test_api_v2_report_creation_raises_on_any_other_answer(answer):
+    # Without both IDs the report may or may not exist: never read again or
+    # retried, so the run stops before anything is saved.
+    session = FakeSession({("POST", "/v2/reports"): [answer]})
+    api, _ = api_with(session)
+    with pytest.raises(pa.PublicAPIError) as refused:
+        api.create_economy_report(
+            "us", year=2027, region="state/ga", reform_policy_id=POLICY_UUID
+        )
+    assert refused.value.status == answer.status_code
+    assert len(session.made("POST", "/v2/reports")) == 1
+
+
 def test_api_v2_economy_report_raises_its_runs_error_when_it_fails():
     session = FakeSession(
         {
@@ -851,17 +875,44 @@ def test_map_result_reads_an_api_v2_economy_result():
     assert through_v2["districtImpacts"]["GA-5"]["avgBenefit"] == 412.0
     assert through_v2["districtDatasetRevision"] == REVISION
 
-    # A dataset the tracker doesn't list keeps the catalog's name.
-    other_revision = "0123456789abcdef0123456789abcdef01234567"
-    item["result"]["data_version"] = other_revision
+    # A later build of the same file that the tracker doesn't list yet is
+    # stored under its release family, as API v1's economy route names it.
+    item["result"]["data_version"] = OTHER_REVISION
     dataset = _method(sv, "dataset_from_report")(item)
     assert (dataset["name"], dataset["version"], dataset["revision"]) == (
-        DATASET_NAME,
-        other_revision,
-        other_revision,
+        TRACKER_DATASET_NAME,
+        OTHER_REVISION,
+        OTHER_REVISION,
     )
-    # No Congress is claimed for a dataset the tracker doesn't know.
+    # A catalog dataset the tracker doesn't know keeps the catalog's name,
+    # and no Congress is claimed for it.
+    item["dataset_name"] = "populace_us_2030_other"
+    dataset = _method(sv, "dataset_from_report")(item)
+    assert dataset["name"] == "populace_us_2030_other"
     assert "districtCongress" not in sv.map_result(item["result"], "ga", dataset)
+
+
+def test_a_rerun_stops_on_an_unlisted_build_through_either_api():
+    import compute_impacts
+
+    item = report_item(REPORT_2027, RUN_2027)
+    item["result"]["data_version"] = OTHER_REVISION
+    through_v2 = _method(sv, "dataset_from_report")(item)
+    result = copy.deepcopy(GA_API_V1_RESULT)
+    result["policyengine_bundle"]["data_version"] = OTHER_REVISION
+    result["policyengine_bundle"]["dataset"] = (
+        "hf://policyengine/populace-us/releases/microcosm-us-2024-local/"
+        "populace-us-2024-buildo-acs-local-0a1b2c3-20270101T000000Z/"
+        f"populace_us_2024_acs_local.h5@{OTHER_REVISION}"
+    )
+    through_v1 = sv.dataset_from_bundle(result)
+    assert through_v2["name"] == through_v1["name"] == TRACKER_DATASET_NAME
+    # compute_impacts stops rather than rerun either score on the 2026 files.
+    for dataset in (through_v2, through_v1):
+        with pytest.raises(ValueError, match="Add that build back"):
+            compute_impacts.stored_state_dataset_source(
+                dataset["name"], dataset["version"]
+            )
 
 
 def test_an_api_v2_score_reruns_on_the_dataset_it_was_scored_on():
@@ -904,6 +955,32 @@ def test_an_api_v2_record_keeps_its_policy_ids_in_model_notes():
     assert notes["dataset_uri"] is None and notes["dataset_sha256"] is None
     assert notes["impacts_by_year"]["2027"]["datasetName"] == TRACKER_DATASET_NAME
     assert notes["impacts_by_year"]["2028"]["datasetVersion"] == TRACKER_DATASET_VERSION
+
+
+def test_record_for_keeps_a_run_id_only_for_api_v2_scores():
+    quiet = QUIET["log"]
+    api_v1_notes = {"scored_via": "public_api", "report_id": 601}
+    api_v2_notes = {
+        "scored_via": "api_v2",
+        "report_id": REPORT_2027,
+        "run_id": RUN_2027,
+    }
+    through_v2 = sv.record_for(
+        REFORM, _score_v2(FakeAPI(), REFORM, [2028]), BASELINE, False, api_v1_notes
+    )
+    notes = through_v2["model_notes"]
+    assert (notes["scored_via"], notes["report_id"], notes["run_id"]) == (
+        "api_v2",
+        REPORT_2028,
+        RUN_2028,
+    )
+    through_v1 = sv.record_for(
+        REFORM, sv.score(FakeAPI(), REFORM, [2027], log=quiet), BASELINE, False,
+        api_v2_notes,
+    )  # fmt: skip
+    notes = through_v1["model_notes"]
+    assert notes["scored_via"] == "public_api" and "run_id" not in notes
+    assert through_v1["policy_id"] == 98765
 
 
 def test_api_v2_save_report_names_the_report_and_its_run():
@@ -1049,7 +1126,7 @@ def test_scoring_uses_api_v1_when_the_setting_is_unset(monkeypatch, tmp_path):
         assert {kind.split()[0] for kind in api.kinds()} == {expected}, case
 
 
-@pytest.mark.parametrize("through", ["setting", "option"])
+@pytest.mark.parametrize("through", ["setting", "option", "setting over option"])
 def test_paused_setting_refuses_runs_that_save_or_write(
     monkeypatch, capsys, tmp_path, through
 ):
@@ -1059,25 +1136,30 @@ def test_paused_setting_refuses_runs_that_save_or_write(
     def no_database(*args):
         raise AssertionError("Supabase was opened")
 
-    paused = []
-    if through == "setting":
-        monkeypatch.setenv("TRACKER_REPORT_API", "paused")
-    else:
-        paused = ["--report-api", "paused"]
+    # (the setting, the option, the API a run that only scores uses)
+    setting, option, scores_through = {
+        "setting": ("paused", [], "v1"),
+        "option": (None, ["--report-api", "paused"], "v1"),
+        # --report-api can't lift a paused setting for a run that saves or
+        # writes; a run that only scores may choose its API.
+        "setting over option": ("paused", ["--report-api", "v2"], "v2"),
+    }[through]
+    if setting:
+        monkeypatch.setenv("TRACKER_REPORT_API", setting)
     monkeypatch.setattr(sv.PublicAPI, "from_env", classmethod(no_client))
     monkeypatch.setitem(
         sys.modules, "supabase", types.SimpleNamespace(create_client=no_database)
     )
     for flag in ("--write", "--save-report", "--delete-report"):
-        assert _run(["--reform-id", "ga-hb12-2027", flag, *paused]) == 2, flag
+        assert _run(["--reform-id", "ga-hb12-2027", flag, *option]) == 2, flag
         assert "TRACKER_REPORT_API is paused" in capsys.readouterr().err, flag
 
-    # A run that only scores still scores, through API v1.
+    # A run that only scores still scores.
     api = FakeAPI()
     _cli(monkeypatch, api)
-    argv = ["--reform-json", str(_reform_file(tmp_path)), "--year", "2027", *paused]
+    argv = ["--reform-json", str(_reform_file(tmp_path)), "--year", "2027", *option]
     assert _run(argv) == 0
-    assert api.kinds() == ["v1 policy", "v1 economy"]
+    assert {kind.split()[0] for kind in api.kinds()} == {scores_through}
 
 
 def test_paused_setting_refuses_replacing_temporary_reports(monkeypatch, capsys):
@@ -1097,6 +1179,30 @@ def test_paused_setting_refuses_replacing_temporary_reports(monkeypatch, capsys)
     # missing credential).
     assert _run_with(replace.main, []) == 2
     assert made == [1]
+
+
+@pytest.mark.parametrize(
+    "option", [[], ["--report-api", "v1"]], ids=["setting", "option"]
+)
+def test_an_api_v1_write_refuses_a_bill_last_written_through_api_v2(
+    monkeypatch, capsys, tmp_path, option
+):
+    # API v1 refuses to point a team report that names an API v2 report back
+    # at an API v1 report (400), so the run stops before scoring, leaving no
+    # API v1 report behind.
+    api, database = FakeAPI(), Database()
+    _cli(monkeypatch, api, database)
+    reform_file = tmp_path / "reform.json"
+    stored = {"scored_via": "api_v2", "report_id": REPORT_2027, "run_id": RUN_2027}
+    reform_file.write_text(
+        json.dumps(
+            {**REFORM, "_stored_baseline_params": BASELINE, "_stored_notes": stored}
+        )
+    )
+    argv = ["--reform-json", str(reform_file), "--year", "2027", "--write", *option]
+    assert _run(argv) == 2
+    assert "through API v2" in capsys.readouterr().err
+    assert api.calls == [] and database.writes == []
 
 
 def test_api_v2_scoring_stops_when_a_run_fails(monkeypatch, tmp_path):
