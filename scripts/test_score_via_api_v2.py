@@ -60,6 +60,27 @@ REFORM = {
     "reform": {FLAT_RATE: {"2027": 0.0449}},
 }
 BASELINE = {FLAT_RATE: {"2027": 0.0519}}
+# A bill that changes tax brackets. Stored reforms name a bracket as
+# compute_impacts walks it (schedule.brackets[0].rate); the models, API v1's
+# policy check and API v2's catalog name it schedule[0].rate.
+SINGLE_SCHEDULE = "gov.states.ga.tax.income.main.single"
+JOINT_SCHEDULE = "gov.states.ga.tax.income.main.joint"
+BRACKET_REFORM = {
+    "id": "ga-hb99-2027",
+    "state": "GA",
+    "label": "GA HB 99",
+    "reform": {
+        f"{SINGLE_SCHEDULE}.brackets[0].rate": {"2027": 0.01},
+        f"{SINGLE_SCHEDULE}.brackets[1].threshold": {"2027": 1_000},
+        f"{JOINT_SCHEDULE}.brackets[0].rate": {"2027": 0.02},
+        # _skip_params matches the stored names.
+        "_skip_params": [f"{JOINT_SCHEDULE}.brackets"],
+    },
+}
+BRACKET_POLICY_DATA = {
+    f"{SINGLE_SCHEDULE}[0].rate": {"2027-01-01.2100-12-31": 0.01},
+    f"{SINGLE_SCHEDULE}[1].threshold": {"2027-01-01.2100-12-31": 1_000},
+}
 QUIET = {"log": lambda *args: None}
 
 
@@ -394,6 +415,24 @@ def test_api_v2_policy_stops_on_parameters_the_catalog_lacks():
     with pytest.raises(ValueError, match=FLAT_RATE):
         create_v2_policy("us", sv.policy_data(REFORM["reform"]))
     assert not session.made("POST", "/v2/policies")
+
+
+def test_a_bracket_policy_finds_its_parameters_in_the_catalog():
+    names = sorted(BRACKET_POLICY_DATA)
+    session = FakeSession(
+        {
+            ("GET", "/v2/model-catalog"): [CATALOG],
+            ("GET", "/v2/model-catalog/parameters"): [_parameters(*names)],
+            ("POST", "/v2/policies"): [ok({"item": {"id": POLICY_UUID}}, status=201)],
+        }
+    )
+    api, _ = api_with(session)
+    create_v2_policy = _method(api, "create_v2_policy")
+    assert create_v2_policy("us", sv.policy_data(BRACKET_REFORM["reform"])) == (
+        POLICY_UUID
+    )
+    (parameter_read,) = session.made("GET", "/v2/model-catalog/parameters")
+    assert parameter_read["params"]["name"] == names
 
 
 def test_api_v2_policy_asks_for_at_most_100_parameters_at_once():
@@ -753,6 +792,7 @@ class FakeAPI:
         self.repoint_error = repoint_error
         self.production = production
         self.linked = linked  # what the bill's team report names; None: gone
+        self.policies = []  # the policy data each create call sent, either API
         self.v2_policies = iter([POLICY_UUID, BASELINE_POLICY_UUID])
         self.v2_reports = {2027: (REPORT_2027, RUN_2027), 2028: (REPORT_2028, RUN_2028)}
 
@@ -765,6 +805,7 @@ class FakeAPI:
 
     def create_policy(self, country, data, label):
         self.calls.append(("v1 policy", label))
+        self.policies.append(data)
         return 98765
 
     def economy(self, country, policy_id, baseline_id, region, year):
@@ -786,6 +827,7 @@ class FakeAPI:
 
     def create_v2_policy(self, country, data):
         self.calls.append(("v2 policy", data))
+        self.policies.append(data)
         return next(self.v2_policies)
 
     def create_economy_report(
@@ -895,6 +937,19 @@ def test_api_v2_scoring_over_a_baseline_policy_names_it_in_each_report():
         ("v2 report", 2027, "state/ga", POLICY_UUID, BASELINE_POLICY_UUID),
     ]
     assert scored["baseline_policy_id"] == BASELINE_POLICY_UUID
+
+
+def test_policy_data_names_brackets_as_the_models_do():
+    assert sv.policy_data(BRACKET_REFORM["reform"]) == BRACKET_POLICY_DATA
+
+
+@pytest.mark.parametrize("report_api", ["v1", "v2"])
+def test_a_bracket_bill_is_scored_through_either_api(report_api):
+    parameters = inspect.signature(sv.score).parameters
+    assert "report_api" in parameters, "score() has no report_api"
+    api = FakeAPI()
+    sv.score(api, BRACKET_REFORM, [2027], report_api=report_api, **QUIET)
+    assert api.policies == [BRACKET_POLICY_DATA]
 
 
 def test_map_result_reads_an_api_v2_economy_result():
