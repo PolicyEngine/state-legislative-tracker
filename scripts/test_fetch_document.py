@@ -13,10 +13,21 @@ sys.path.insert(0, str(Path(__file__).parent))
 import fetch_document as fd  # noqa: E402
 
 
+PUBLIC = "93.184.216.34"
+REAL_ADDRESSES = fd._addresses
+
+
 @pytest.fixture(autouse=True)
 def allow_tmp_out_dir(tmp_path, monkeypatch):
     # The CLI saves only under encode-out/; the tests save under tmp_path.
     monkeypatch.setattr(fd, "ALLOWED_ROOT", str(tmp_path))
+
+
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    # No network: every host resolves to one public address unless a test
+    # says otherwise.
+    monkeypatch.setattr(fd, "_addresses", lambda host: [PUBLIC])
 
 
 @pytest.mark.parametrize("out_dir", ["scripts", "encode-out/../scripts", "/tmp/elsewhere"])
@@ -52,13 +63,13 @@ def tiny_pdf(text: str) -> bytes:
 
 
 class Response:
-    def __init__(self, body=b"", status=200, headers=None, url=None):
-        self.body, self.status, self.headers, self.url = body, status, headers or {}, url
+    def __init__(self, body=b"", status=200, headers=None):
+        self.body, self.status_code, self.headers = body, status, headers or {}
         self.closed = False
 
     def raise_for_status(self):
-        if self.status >= 400:
-            raise RuntimeError(f"HTTP {self.status}")
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
 
     def iter_content(self, size):
         for i in range(0, len(self.body), size):
@@ -69,10 +80,12 @@ class Response:
 
 
 def fake_get(response, calls=None):
+    """A get that answers every URL with response, or with responses[url]
+    when response is a dict."""
     def get(url, **kwargs):
         if calls is not None:
             calls.append((url, kwargs))
-        return response
+        return response[url] if isinstance(response, dict) else response
 
     return get
 
@@ -86,9 +99,65 @@ def test_only_http_and_https_urls(tmp_path, url, capsys):
 
 
 def test_a_redirect_off_http_is_refused(tmp_path):
-    response = Response(b"x", url="file:///etc/passwd")
+    response = Response(status=302, headers={"Location": "file:///etc/passwd"})
     assert fd.main(["https://x.org/a", "--out-dir", str(tmp_path)], get=fake_get(response)) == 2
-    assert list(tmp_path.iterdir()) == []
+    assert list(tmp_path.iterdir()) == [] and response.closed
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "169.254.169.254", "10.0.0.5", "192.168.1.1", "::1",
+                                     "fe80::1%eth0", "0.0.0.0", "100.64.0.1"])
+def test_a_host_on_a_non_public_address_is_refused(tmp_path, monkeypatch, address, capsys):
+    monkeypatch.setattr(fd, "_addresses", lambda host: [PUBLIC, address])
+    calls = []
+    assert fd.main(["https://x.org/a.pdf", "--out-dir", str(tmp_path)], get=fake_get(Response(b"x"), calls)) == 2
+    assert calls == [] and list(tmp_path.iterdir()) == []
+    assert "not a public address" in capsys.readouterr().err
+
+
+def test_a_literal_private_address_is_refused_by_the_real_resolver(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(fd, "_addresses", REAL_ADDRESSES)  # a literal IP needs no DNS
+    calls = []
+    for url in ("http://169.254.169.254/latest/meta-data/", "http://127.0.0.1:8080/", "http://[::1]/"):
+        assert fd.main([url, "--out-dir", str(tmp_path)], get=fake_get(Response(b"x"), calls)) == 2
+        assert "not a public address" in capsys.readouterr().err
+    assert calls == []
+
+
+def test_redirects_are_followed_and_each_hop_is_checked(tmp_path, monkeypatch):
+    hosts = {"x.org": [PUBLIC], "docs.x.org": [PUBLIC], "internal.x.org": ["10.1.2.3"]}
+    monkeypatch.setattr(fd, "_addresses", lambda host: hosts[host])
+    calls = []
+    responses = {
+        "https://x.org/a": Response(status=301, headers={"Location": "/b"}),
+        "https://x.org/b": Response(status=302, headers={"Location": "https://docs.x.org/c.pdf"}),
+        "https://docs.x.org/c.pdf": Response(b"%PDF-1.4 broken"),
+    }
+    (saved,) = fd.fetch("https://x.org/a", out_dir=tmp_path, get=fake_get(responses, calls))
+    assert saved.name == "c.pdf"
+    assert [url for url, _ in calls] == list(responses)
+    assert all(kwargs["allow_redirects"] is False for _, kwargs in calls)
+    blocked = {"https://x.org/a": Response(status=307, headers={"Location": "http://internal.x.org/"})}
+    with pytest.raises(fd.FetchError, match="not a public address"):
+        fd.fetch("https://x.org/a", out_dir=tmp_path, get=fake_get(blocked))
+
+
+def test_too_many_redirects(tmp_path):
+    loop = Response(status=302, headers={"Location": "https://x.org/a"})
+    with pytest.raises(fd.FetchError, match="more than 5 redirects"):
+        fd.fetch("https://x.org/a", out_dir=tmp_path, get=fake_get(loop))
+
+
+def test_the_output_directory_has_a_total_cap(tmp_path):
+    (tmp_path / "old.pdf").write_bytes(b"y" * 8)
+    with pytest.raises(fd.FetchError, match="past 10 bytes"):
+        fd.fetch("https://x.org/a", out_dir=tmp_path, get=fake_get(Response(b"z" * 3)), max_total_bytes=10)
+    with pytest.raises(fd.FetchError, match="past 10 bytes"):
+        fd.fetch("https://x.org/a", out_dir=tmp_path, get=fake_get(Response(b"z", headers={"Content-Length": "3"})),
+                 max_total_bytes=10)
+    (saved,) = fd.fetch("https://x.org/a", out_dir=tmp_path, get=fake_get(Response(b"zz")), max_total_bytes=10)
+    assert saved.read_bytes() == b"zz"
+    with pytest.raises(fd.FetchError, match="already holds 10 bytes"):
+        fd.fetch("https://x.org/b", out_dir=tmp_path, get=fake_get(Response(b"z")), max_total_bytes=10)
 
 
 def test_a_pdf_is_saved_with_its_text(tmp_path, capsys):

@@ -6,6 +6,14 @@ this replaces curl and pdftotext: it fetches an http or https URL, with a
 timeout and a size cap, saves it under encode-out/docs/, and writes a PDF's
 text to a .txt file next to it. It prints the paths it saved.
 
+It fetches only from public addresses: a host that resolves to a private,
+loopback, link-local or other non-public address (localhost, 10.x,
+169.254.169.254) is refused, and so is a redirect to one. It follows
+redirects itself, checking each. (A host whose DNS answer changes between the
+check and the connection could still get through; the runner holds no cloud
+credentials for such an address to give away.) The files under the output
+directory may total at most MAX_TOTAL_BYTES.
+
 Usage:
     python scripts/fetch_document.py URL [--name NAME] [--out-dir encode-out/docs]
 
@@ -17,14 +25,19 @@ compute_impacts.py starts.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import re
+import socket
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 DEFAULT_OUT_DIR = "encode-out/docs"
 ALLOWED_ROOT = "encode-out"
 MAX_BYTES = 25 * 1024 * 1024
+MAX_TOTAL_BYTES = 200 * 1024 * 1024  # everything under the output directory
+MAX_REDIRECTS = 5
+REDIRECTS = (301, 302, 303, 307, 308)
 TIMEOUT = (10, 60)  # seconds to connect, seconds between bytes
 CHUNK = 64 * 1024
 USER_AGENT = "policyengine-tracker-fetch/1.0"
@@ -39,6 +52,39 @@ def check_url(url: str) -> str:
     if parsed.scheme not in ("http", "https") or not parsed.netloc or re.search(r"\s", url):
         raise FetchError(f"only http and https URLs can be fetched, not {url!r}")
     return url
+
+
+def _addresses(host: str) -> list[str]:
+    """Every address host resolves to."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as e:
+        raise FetchError(f"could not resolve {host}: {e}") from None
+    return [info[4][0] for info in infos]
+
+
+def check_public(url: str, resolve=None) -> str:
+    """url, when every address its host resolves to is public."""
+    host = urlparse(url).hostname
+    if not host:
+        raise FetchError(f"no host in {url!r}")
+    addresses = (resolve or _addresses)(host)
+    if not addresses:
+        raise FetchError(f"{host} resolves to no address")
+    for address in addresses:
+        try:
+            ip = ipaddress.ip_address(address.split("%")[0])
+        except ValueError:
+            raise FetchError(f"{host} resolves to {address!r}, not an IP address") from None
+        if not ip.is_global:
+            raise FetchError(f"{host} resolves to {ip}, which is not a public address")
+    return url
+
+
+def _total_size(directory: Path) -> int:
+    if not directory.is_dir():
+        return 0
+    return sum(p.stat().st_size for p in directory.rglob("*") if p.is_file() and not p.is_symlink())
 
 
 def safe_name(name: str | None, url: str) -> str:
@@ -75,7 +121,26 @@ def pdf_text(path: Path) -> str:
     return "\n\n".join((page.extract_text() or "") for page in reader.pages)
 
 
-def fetch(url, name=None, out_dir=DEFAULT_OUT_DIR, get=None, max_bytes=MAX_BYTES) -> list[Path]:
+def _open(url, get, resolve):
+    """The response for url, following redirects itself so that every hop is
+    checked: http or https, and a public address."""
+    for _ in range(MAX_REDIRECTS + 1):
+        check_public(check_url(url), resolve)
+        response = get(url, stream=True, timeout=TIMEOUT, headers={"User-Agent": USER_AGENT}, allow_redirects=False)
+        if response.status_code not in REDIRECTS:
+            return response, url
+        location = response.headers.get("Location")
+        close = getattr(response, "close", None)
+        if close:
+            close()
+        if not location:
+            raise FetchError(f"a redirect from {url} names no location")
+        url = urljoin(url, location)
+    raise FetchError(f"more than {MAX_REDIRECTS} redirects")
+
+
+def fetch(url, name=None, out_dir=DEFAULT_OUT_DIR, get=None, max_bytes=MAX_BYTES,
+          resolve=None, max_total_bytes=MAX_TOTAL_BYTES) -> list[Path]:
     """Download url into out_dir. Returns the saved paths: the document and,
     for a PDF, its text."""
     check_url(url)
@@ -83,24 +148,29 @@ def fetch(url, name=None, out_dir=DEFAULT_OUT_DIR, get=None, max_bytes=MAX_BYTES
         import requests
 
         get = requests.get
-    response = get(url, stream=True, timeout=TIMEOUT, headers={"User-Agent": USER_AGENT}, allow_redirects=True)
+    directory = Path(out_dir)
+    room = max_total_bytes - _total_size(directory)
+    if room <= 0:
+        raise FetchError(f"{directory} already holds {max_total_bytes} bytes of documents")
+    response, final_url = _open(url, get, resolve)
     try:
         response.raise_for_status()
-        final_url = getattr(response, "url", None) or url
-        check_url(final_url)
         length = response.headers.get("Content-Length")
         if length and length.isdigit() and int(length) > max_bytes:
             raise FetchError(f"the document is larger than {max_bytes} bytes")
+        if length and length.isdigit() and int(length) > room:
+            raise FetchError(f"the document would take {directory} past {max_total_bytes} bytes")
         data = bytearray()
         for chunk in response.iter_content(CHUNK):
             data.extend(chunk)
             if len(data) > max_bytes:
                 raise FetchError(f"the document is larger than {max_bytes} bytes")
+            if len(data) > room:
+                raise FetchError(f"the document would take {directory} past {max_total_bytes} bytes")
     finally:
         close = getattr(response, "close", None)
         if close:
             close()
-    directory = Path(out_dir)
     directory.mkdir(parents=True, exist_ok=True)
     content_type = (response.headers.get("Content-Type") or "").lower()
     filename = _with_suffix(safe_name(name, final_url), content_type, bytes(data[:5]))

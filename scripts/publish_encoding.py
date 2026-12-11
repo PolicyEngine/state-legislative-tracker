@@ -21,6 +21,8 @@ It always writes encode-out/result.json, which select_for_encoding.py
 --record reads. Its "outcome" is one of:
 
   not_run          the encode step never started (a setup failure)
+  error            also when the encode step didn't succeed (it failed, timed
+                   out or hit the budget), whatever outcome.json says
   structural       passed through from the model, with its reason
   not_modelable    passed through from the model, with its reason
   no_writes        --dry-run: everything built and checked, nothing written
@@ -547,9 +549,13 @@ def publish(args, supabase_factory=None, run=None) -> tuple[dict, int]:
         (out / name).unlink(missing_ok=True)
 
     # 1. The encode step never started: a setup failure, not an attempt.
+    # One that started and didn't succeed (it failed, timed out, or hit the
+    # budget) is an error, whatever the model's files say.
     marker = read_marker(out)
     if marker in (None, "", "skipped"):
         return {"outcome": "not_run"}, 0
+    if marker != "success":
+        return {"outcome": "error", "reason": f"the encode step ended with {marker!r}"}, 1
 
     # 2. What the model says it did.
     try:

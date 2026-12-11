@@ -16,7 +16,7 @@ FLOW = yaml.safe_load(TEXT)
 JOBS = FLOW["jobs"]
 ENCODE_ENV = {
     "ANTHROPIC_API_KEY", "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "BILL_ID", "BILL_STATE",
-    "BILL_NUMBER", "RESEARCH_ID", "MAX_USD", "RUN_URL",
+    "BILL_NUMBER", "RESEARCH_ID", "MAX_USD", "RUN_URL", "ENCODE_FILES_DIR",
 }
 ALLOWED_BASH = (
     "python scripts/compute_impacts.py --reform-json",
@@ -52,6 +52,7 @@ def test_top_level_permissions_are_read_only():
 def test_the_encode_job_holds_no_write_credential():
     job = JOBS["encode"]
     assert set(job["env"]) == ENCODE_ENV
+    assert job["env"]["ENCODE_FILES_DIR"] == "encode-out"
     assert job["permissions"] == {"contents": "read"}
     for s in job["steps"]:
         for key in s.get("env", {}):
@@ -73,8 +74,16 @@ def test_bash_is_narrowed_to_two_scripts():
         inner = re.fullmatch(r"Bash\((.+):\*\)", rule)
         assert inner and inner.group(1) in ALLOWED_BASH, rule
     assert set(tools) - set(bash) <= {
-        "Read", "Edit(encode-out/**)", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task"
+        "Read(./**)", "Glob(./**)", "Grep(./**)", "Edit(encode-out/**)", "WebFetch", "WebSearch", "Agent", "Task"
     }
+
+
+def test_the_model_reads_only_inside_the_checkout():
+    # A bare Read, Glob or Grep reaches the whole runner: /proc/self/environ
+    # holds the Anthropic key and the Modal tokens.
+    tools = allowed_tools()
+    reads = [t for t in tools if t.startswith(("Read", "Glob", "Grep"))]
+    assert sorted(reads) == ["Glob(./**)", "Grep(./**)", "Read(./**)"]
 
 
 def test_the_model_writes_only_inside_encode_out():
@@ -106,6 +115,22 @@ def test_the_marker_says_how_the_encode_step_ended():
     marker = step("encode", name="Mark how the encode step ended")
     assert marker["if"] == "always()"
     assert 'echo "${{ steps.encode.outcome }}" > encode-out/encode-step.txt' in marker["run"]
+
+
+def test_the_encode_step_takes_claude_s_own_exit_status():
+    # A pipe after claude (| tee) would give the step the last command's
+    # status, so a failed or budget-stopped run would be marked success.
+    run = step("encode", step_id="encode")["run"]
+    command = run[run.index("claude -p"):]
+    assert "|" not in command
+    assert "shell" not in step("encode", step_id="encode")
+
+
+def test_the_model_s_output_stays_out_of_the_artifact():
+    # The encode-out/ artifact is public on this repository.
+    for s in JOBS["encode"]["steps"]:
+        run = s.get("run", "")
+        assert "claude-output" not in run and "tee " not in run, s.get("name")
     upload = step("encode", name="Upload the encode files")
     assert upload["if"] == "always()"
     assert upload["with"]["path"] == "encode-out/"
@@ -141,10 +166,22 @@ def test_the_publish_steps_conditions():
     assert chart["continue-on-error"] is True
 
 
-def test_the_record_step_runs_only_when_the_encode_files_arrived():
+def test_the_record_step_runs_only_after_the_publish_step_ran():
     record = step("publish", name="Record the outcome")
-    assert record["if"] == "always() && steps.download.outcome == 'success' && env.NO_WRITES != 'true'"
+    assert record["if"] == (
+        "always() && steps.download.outcome == 'success' && (steps.publish.outcome == 'success' "
+        "|| steps.publish.outcome == 'failure') && env.NO_WRITES != 'true'"
+    )
     assert "--outcome-file encode-out/result.json" in record["run"]
+
+
+def test_output_files_the_model_planted_are_dropped_before_publishing():
+    names = [s.get("name") for s in JOBS["publish"]["steps"]]
+    drop = step("publish", name="Drop output files the model may have left")
+    assert names.index(drop["name"]) == names.index(step("publish", step_id="download")["name"]) + 1
+    assert drop["if"] == "steps.download.outcome == 'success'"
+    for name in ("result.json", "artifact.json", "pr-body.md"):
+        assert f"encode-out/{name}" in drop["run"]
 
 
 def test_no_writes_is_a_manual_choice_only():

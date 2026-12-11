@@ -129,6 +129,8 @@ jobs:
       RESEARCH_ID: ${{ matrix.bill.research_id }}
       MAX_USD: ${{ vars.AUTO_ENCODE_MAX_USD || '8' }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # compute_impacts.py refuses a reform file or an output outside it.
+      ENCODE_FILES_DIR: encode-out
     steps:
       - uses: actions/checkout@v6
         with:
@@ -152,8 +154,9 @@ jobs:
         # Claude Code is pinned to a stable release (npm's "stable" tag), so
         # a flag change (--max-budget-usd, --allowedTools) can't break the
         # daily run; raise the version on purpose, and check that a headless
-        # run still refuses an edit outside encode-out/. Modal is for the ACS local-area slices compute uses, and
-        # pypdf for scripts/fetch_document.py.
+        # run still refuses an edit outside encode-out/ and a Read, Glob or
+        # Grep outside the checkout. Modal is for the ACS local-area slices
+        # compute uses, and pypdf for scripts/fetch_document.py.
         env:
           CLAUDE_CODE_VERSION: "2.1.332"
         run: |
@@ -170,35 +173,44 @@ jobs:
 
       - name: Encode the bill
         id: encode
-        # Inputs reach the prompt through env, never inline ${{ }}. Bash is
-        # limited to compute_impacts.py --reform-json and fetch_document.py,
-        # and Write and Edit to encode-out/ (an Edit(path) rule covers every
-        # file-editing tool; with the default permission mode, anything not
-        # allowed is refused in a headless run). So the model can't change
-        # the scripts Bash runs, and fetch_document.py saves only under
-        # encode-out/.
+        # Inputs reach the prompt through env, never inline ${{ }}. With the
+        # default permission mode, anything not allowed is refused in a
+        # headless run, subagents included:
+        # - Read, Glob and Grep reach only the checkout (./**), so the model
+        #   can't read /proc/self/environ or anything else outside it;
+        # - Write and Edit reach only encode-out/ (an Edit(path) rule covers
+        #   every file-editing tool), so it can't change the scripts Bash runs;
+        # - Bash runs only compute_impacts.py --reform-json, whose files must
+        #   be inside encode-out/ (ENCODE_FILES_DIR), and fetch_document.py,
+        #   which saves only under encode-out/ and fetches only from public
+        #   addresses.
         #
         # Residual risk: the runner holds the Anthropic key and the Modal
-        # tokens, which compute needs, and anything in encode-out/ is
-        # uploaded as an artifact the publish job reads as untrusted data.
-        # The checkout keeps no credentials, and every write to Supabase or
+        # tokens, which compute needs, though the model can't read the
+        # environment they are in. encode-out/ is uploaded as an artifact,
+        # public on this repository, that the publish job reads as untrusted
+        # data. The model's output goes to this job's log only (GitHub masks
+        # the secrets there), never into the artifact. No pipe after claude:
+        # without pipefail, the step would take the pipe's status, and the
+        # publish job needs to know whether the model's run succeeded. The
+        # checkout keeps no credentials, and every write to Supabase or
         # GitHub happens in the publish job on a fresh runner.
         run: |
           mkdir -p encode-out
           claude -p "/encode-bill $BILL_STATE $BILL_NUMBER --ci --bill-id $BILL_ID --research-id $RESEARCH_ID" \
             --permission-mode default \
-            --allowedTools "Read,Edit(encode-out/**),Glob,Grep,WebFetch,WebSearch,Agent,Task,Bash(python scripts/compute_impacts.py --reform-json:*),Bash(python3 scripts/compute_impacts.py --reform-json:*),Bash(python scripts/fetch_document.py:*),Bash(python3 scripts/fetch_document.py:*)" \
+            --allowedTools "Read(./**),Glob(./**),Grep(./**),Edit(encode-out/**),WebFetch,WebSearch,Agent,Task,Bash(python scripts/compute_impacts.py --reform-json:*),Bash(python3 scripts/compute_impacts.py --reform-json:*),Bash(python scripts/fetch_document.py:*),Bash(python3 scripts/fetch_document.py:*)" \
             --max-budget-usd "$MAX_USD" \
-            2>&1 | tee /tmp/claude-output.log
+            2>&1
 
       - name: Mark how the encode step ended
         # skipped means a setup step failed before the model started; the
         # publish job records nothing for it, so it doesn't use up a retry.
+        # Anything but success is an error there, whatever the model wrote.
         if: always()
         run: |
           mkdir -p encode-out
           echo "${{ steps.encode.outcome }}" > encode-out/encode-step.txt
-          cp /tmp/claude-output.log encode-out/ 2>/dev/null || true
 
       - name: Upload the encode files
         # A plain directory name: upload-artifact skips hidden files.
@@ -268,6 +280,12 @@ jobs:
           name: encode-${{ matrix.bill.research_id }}
           path: encode-out
 
+      - name: Drop output files the model may have left
+        # Only publish_encoding.py writes these. Removed here too, so no later
+        # step (the record step, the upload) can read one the model planted.
+        if: steps.download.outcome == 'success'
+        run: rm -f encode-out/result.json encode-out/artifact.json encode-out/pr-body.md
+
       - name: Check the files and publish
         id: publish
         if: steps.download.outcome == 'success'
@@ -292,10 +310,12 @@ jobs:
           python scripts/generate_household_chart.py --reform-id "$RESEARCH_ID" --upload-to-pr "$PR_NUMBER"
 
       - name: Record the outcome
-        # Runs whenever the encode files arrived, even after a failed
-        # publish. A not_run result (the encode step never started) records
-        # nothing; a no-writes run records nothing.
-        if: always() && steps.download.outcome == 'success' && env.NO_WRITES != 'true'
+        # Runs once the publish step has run, even when it failed; its
+        # result.json is the only one left by then. When the publish step
+        # never ran (a setup step in this job failed), nothing is recorded,
+        # so the bill keeps its retry. A not_run result (the encode step never
+        # started) records nothing; a no-writes run records nothing.
+        if: always() && steps.download.outcome == 'success' && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') && env.NO_WRITES != 'true'
         run: python scripts/select_for_encoding.py --record --bill-id "$BILL_ID" --outcome-file encode-out/result.json --run-url "$RUN_URL"
 
       - name: Upload the result

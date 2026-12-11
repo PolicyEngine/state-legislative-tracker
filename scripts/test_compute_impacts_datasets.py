@@ -527,3 +527,44 @@ def test_multi_year_write_names_old_years_of_an_unversioned_row():
         assert years["2026"]["datasetName"] == "policyengine-us-data"
         assert years["2026"]["datasetVersion"] is None
         assert years["2027"]["datasetVersion"] == ACS_766B7C7
+
+
+# ---------- ENCODE_FILES_DIR (the auto-encode workflow's encode job) ----------
+
+class _Args:
+    def __init__(self, reform_json=None, output=None):
+        self.reform_json, self.output = reform_json, output
+
+
+def test_no_files_dir_allows_any_run(monkeypatch):
+    monkeypatch.delenv(ci.FILES_DIR_ENV, raising=False)
+    assert ci.files_dir_error(_Args()) is None
+    assert ci.files_dir_error(_Args("/tmp/reform.json", "/tmp/out.json")) is None
+
+
+@pytest.mark.parametrize(
+    "reform_json, output, refused",
+    [
+        ("encode-out/reform.json", "encode-out/analysis-2027.json", None),
+        ("encode-out/reform.json", "encode-out/sub/a.json", None),
+        (None, "encode-out/a.json", "only --reform-json runs"),
+        ("scripts/reform.json", "encode-out/a.json", "--reform-json must be inside encode-out/"),
+        ("encode-out/reform.json", "scripts/numpy.py", "--output must be inside encode-out/"),
+        ("encode-out/reform.json", "encode-out/../scripts/x.json", "--output must be inside encode-out/"),
+        ("encode-out/reform.json", "/tmp/a.json", "--output must be inside encode-out/"),
+        ("/proc/self/environ", "encode-out/a.json", "--reform-json must be inside encode-out/"),
+    ],
+)
+def test_files_dir_confines_both_files(tmp_path, monkeypatch, reform_json, output, refused):
+    monkeypatch.chdir(tmp_path)
+    error = ci.files_dir_error(_Args(reform_json, output), files_dir="encode-out")
+    assert error is None if refused is None else refused in error
+
+
+def test_main_refuses_before_reading_anything(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(ci.FILES_DIR_ENV, "encode-out")
+    monkeypatch.setattr(sys, "argv", ["compute_impacts.py", "--reform-json", "encode-out/r.json", "--output", "scripts/x.json"])
+    assert ci.main() == 1
+    assert "--output must be inside encode-out/" in capsys.readouterr().out
+    assert not (tmp_path / "scripts").exists()

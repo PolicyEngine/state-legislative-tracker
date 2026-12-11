@@ -177,6 +177,16 @@ def test_a_run_whose_encode_step_never_started_is_not_run(run_publish, marker):
     assert supabase.upserts == [] and runner.calls == []
 
 
+@pytest.mark.parametrize("marker", ["failure", "cancelled"])
+def test_an_encode_step_that_did_not_succeed_is_an_error_whatever_the_model_wrote(run_publish, marker):
+    # A complete, valid set of files: the model said "ready", but the step
+    # failed or was cut off (a timeout, the budget).
+    write_run(run_publish.out, marker=marker)
+    code, result, supabase, runner = run_publish()
+    assert (code, result) == (1, {"outcome": "error", "reason": f"the encode step ended with {marker!r}"})
+    assert supabase.upserts == [] and runner.calls == []
+
+
 # 2. What the model said.
 
 @pytest.mark.parametrize(
