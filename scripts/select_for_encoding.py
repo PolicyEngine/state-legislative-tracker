@@ -33,7 +33,12 @@ Usage:
         --outcome-file encode-out/result.json --run-url URL        # after a run
 
 --records-dir writes each picked bill's processed_bills row to
-{dir}/{bill_id}.json, for the encode and publish jobs.
+{dir}/{bill_id}.json, for the encode and publish jobs, and the bill's text to
+{dir}/{bill_id}.txt for the model. The text is read from bill_text_url the
+way triage reads it (triage_core.fetch_bill_text, every page of a PDF), so a
+legislature's site that is slow, down or refusing the model's fetches when
+the model runs doesn't leave it without the bill. When the text can't be
+read, there is no .txt and the model fetches the bill itself.
 
 The record step reads the result scripts/publish_encoding.py writes:
 {"outcome": "pr_opened" | "structural" | "not_modelable" | "error" |
@@ -50,6 +55,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -65,7 +71,12 @@ from bill_identity import (  # noqa: E402
     session_years,
 )
 from refresh_bill_status import STAGE_LABELS  # noqa: E402
-from triage_core import AUTO_ENCODE_MIN_MODELABILITY, current_priority, triage_band  # noqa: E402
+from triage_core import (  # noqa: E402
+    AUTO_ENCODE_MIN_MODELABILITY,
+    current_priority,
+    fetch_bill_text,
+    triage_band,
+)
 
 MIN_SESSION_YEAR = int(os.environ.get("AUTO_ENCODE_MIN_SESSION_YEAR", "2027"))
 MAX_ATTEMPTS = int(os.environ.get("AUTO_ENCODE_MAX_ATTEMPTS", "2"))
@@ -86,6 +97,8 @@ COLUMNS = (
 )
 PAGE = 1000
 DEFAULT_OUTCOME_FILE = "encode-out/result.json"
+TEXT_TRIES = 2
+TEXT_RETRY_SECONDS = 10
 
 
 class MissingColumns(RuntimeError):
@@ -324,12 +337,51 @@ def matrix_entry(bill):
     }
 
 
-def write_records(supabase, bills, records_dir):
+def _read_whole_text(url):
+    return fetch_bill_text(url, max_pdf_chars=None)
+
+
+def write_bill_text(row, out: Path, now, fetch=None, tries=TEXT_TRIES, wait=TEXT_RETRY_SECONDS):
+    """The bill's text from its bill_text_url, to {out}/{bill_id}.txt under
+    a short header (where it came from, when, whether it is complete).
+    Returns the path, or None when there is no URL or no try read it."""
+    url = row.get("bill_text_url")
+    label = f"{row.get('state')} {row.get('bill_number')}"
+    if not url:
+        print(f"  {label}: no bill_text_url, so no bill text for the model")
+        return None
+    fetch = fetch or _read_whole_text
+    text = None
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(wait)
+        text = fetch(url)
+        if text:
+            break
+    if not text:
+        print(f"  {label}: couldn't read the bill text at {url}; the model will fetch it")
+        return None
+    complete = "yes" if text.get("complete") else (
+        "no: the download or the PDF's pages stopped early, so this is an excerpt"
+    )
+    path = out / f"{int(row['bill_id'])}.txt"
+    path.write_text(
+        f"Source: {url}\n"
+        f"Read: {now.isoformat(timespec='seconds')} by the auto-encode select job\n"
+        f"Complete: {complete}\n\n{text['text']}\n"
+    )
+    print(f"  {label}: saved {len(text['text'])} characters of bill text from {url}")
+    return path
+
+
+def write_records(supabase, bills, records_dir, now=None, fetch_text=None):
     """Each bill's full processed_bills row, to {records_dir}/{bill_id}.json:
     the encode job reads which session the bill is in, and the publish job
-    copies its intake fields onto the research row."""
+    copies its intake fields onto the research row. Also each bill's text,
+    to {records_dir}/{bill_id}.txt when it can be read (write_bill_text)."""
     out = Path(records_dir)
     out.mkdir(parents=True, exist_ok=True)
+    now = now or datetime.now(timezone.utc)
     paths = []
     for b in bills:
         rows = supabase.table("processed_bills").select("*").eq("bill_id", b["bill_id"]).execute().data
@@ -338,6 +390,7 @@ def write_records(supabase, bills, records_dir):
         path = out / f"{int(b['bill_id'])}.json"
         path.write_text(json.dumps(rows[0], indent=2, default=str))
         paths.append(path)
+        write_bill_text(rows[0], out, now, fetch=fetch_text)
     return paths
 
 
@@ -433,7 +486,7 @@ def main(argv=None, supabase=None):
         print(f"  -> {e['state']} {e['bill_number']} ({e['research_id']}), priority {e['priority']}, modelability {e['modelability']}")
 
     if args.records_dir:
-        write_records(supabase, picked, args.records_dir)
+        write_records(supabase, picked, args.records_dir, now)
     if args.github_output:
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write(f"matrix={json.dumps(entries)}\n")

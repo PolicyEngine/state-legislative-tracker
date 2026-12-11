@@ -558,3 +558,17 @@ def test_claude_code_client_errors(monkeypatch):
 def test_triage_band(modelability, priority, band):
     assert tc.triage_band(modelability, priority) == band
 
+
+
+def test_pdf_pages_stop_at_max_pdf_chars_unless_it_is_none(monkeypatch):
+    seen = []
+
+    def fake_pdf_to_text(data, max_chars=None):
+        seen.append(max_chars)
+        return "Section 1. " + "The rate is reduced. " * 20, True
+
+    monkeypatch.setattr(tc, "pdf_to_text", fake_pdf_to_text)
+    pdf = b"%PDF-1.7 small"
+    assert tc.fetch_bill_text("https://x", session=Session(Resp(pdf, "application/pdf"))) is not None
+    assert tc.fetch_bill_text("https://x", session=Session(Resp(pdf, "application/pdf")), max_pdf_chars=None)
+    assert seen == [tc.PDF_PARSE_CHARS, None]
