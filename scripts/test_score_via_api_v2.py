@@ -1139,6 +1139,41 @@ def test_a_run_builds_the_model_once(monkeypatch):
         model_parameters.cache_clear()
 
 
+def test_a_policyengine_us_that_fails_to_build_stops_the_run(monkeypatch):
+    # Only a missing policyengine-us leaves baseline_params empty; one that
+    # is installed but fails to build stops the run before anything is saved.
+    class CountryTaxBenefitSystem:
+        def __init__(self):
+            raise RuntimeError("a parameter file doesn't parse")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "policyengine_us",
+        types.SimpleNamespace(CountryTaxBenefitSystem=CountryTaxBenefitSystem),
+    )
+    model_parameters = _method(sv, "_model_parameters")
+    model_parameters.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="doesn't parse"):
+            sv.baseline_values({"reform": REFORM["reform"]})
+    finally:
+        model_parameters.cache_clear()
+
+
+@pytest.mark.parametrize("report_api", ["v1", "v2"])
+def test_a_baseline_the_model_lacks_stops_before_any_policy_is_made(
+    installed_model, report_api
+):
+    reform = {
+        **BRACKET_REFORM,
+        "baseline": {f"{SINGLE_SCHEDULE}.brackets[9].rate": {"2027": 0.01}},
+    }
+    api = FakeAPI()
+    with pytest.raises(ValueError, match=r"brackets\[9\]"):
+        sv.score(api, reform, [2027], report_api=report_api, **QUIET)
+    assert api.policies == []
+
+
 def test_a_bracket_name_needs_policyengine_us_installed(monkeypatch):
     monkeypatch.setattr(sv, "_model_parameters", lambda: None, raising=False)
     with pytest.raises(ValueError, match="policyengine-us"):
