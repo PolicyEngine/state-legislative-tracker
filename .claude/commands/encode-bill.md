@@ -386,12 +386,14 @@ Look for these signals from the bill-researcher output:
 When `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET` are set, score the bill through the Public API that App v3 uses, instead of `compute_impacts.py`. The numbers are then App v3's numbers: the same dataset and model version, from the same cache. When they aren't set, use Phase 5 above unchanged. A reform that names a built-in reform (`_use_reform`) always uses Phase 5, since the API can't take it.
 
 ```bash
-# Score, save the App v3 report, write reform_impacts (and research.app_report_id/url)
+# Score, save the bill's App v3 report (a team report), write reform_impacts (and research.app_report_id/url)
 python scripts/score_via_api.py --reform-id {research-id} --write
 # Phase-in bills: every year through the last one (--through needs --multi-year)
 python scripts/score_via_api.py --reform-id {research-id} --year 2026 --multi-year --through 2028 --write
 # Check the numbers first without saving anything (no App v3 report, no database write)
 python scripts/score_via_api.py --reform-id {research-id} --output /tmp/{research-id}-api.json
+# Delete the bill's team report and clear its link (scores nothing)
+python scripts/score_via_api.py --reform-id {research-id} --delete-report
 
 # Compare with every outside estimate; store comparisons and calibration_check
 python scripts/compare_estimates.py --reform-id {research-id} --write --markdown /tmp/{research-id}-comparisons.md
@@ -401,8 +403,9 @@ Then, per `docs/APP_V3_BILL_CONTRACT.md`:
 
 - **Copy the intake fields onto research.** Take `sponsors`, `introduced_date` and `bill_text_url` from the bill's `processed_bills` row, and set `session_name` and `session_year` (the session's first year). Before migration 010, skip the fields research doesn't have yet.
 - **Put the comparison table in the PR body.** It goes under "Validation", from `/tmp/{research-id}-comparisons.md`. Each row has its tier (official, think tank, approximation) and gap band (under 10%, 10–25%, 25–50%, over 50%). Scorecard rows are our nearest scored bills, not this bill: say so. A row marked "multi-year window, not compared" is an estimate over several years (a 10-year or biennial total, say); it has no band, because our number is for one year. Compare it by hand only with PolicyEngine numbers for the same years.
-- **Link the App v3 report** (`app_report_url`) at the top of the PR body. Reviewers check the same numbers readers will see. Only `--write` saves the report, for the latest year scored; a run without it saves nothing. Rerunning `--write` for a bill points its existing saved report at the new numbers, so the link stays the same.
-- **Never print or paste the report owner.** `--write` keeps each bill's saved-report owner in the private `app_report_owners` table (migration 014), and whoever has it controls the saved report. The script never prints it; don't query it into the session, a log or the PR.
+- **Link the App v3 report** (`app_report_url`) at the top of the PR body. Reviewers check the same numbers readers will see. Only `--write` saves the bill's report, for the latest year scored (`--save-report` saves one the bill doesn't link to); a run without either saves nothing. Rerunning `--write` for a bill points its team report at the new numbers, so the link stays the same.
+- **The report is a team report.** `--write` saves it through API v1's `/v2/team-reports`, which holds it for the tracker's server client, so no owner is kept. To try a bill against API v1 staging, run the `Score via API v1` workflow with `api_environment` set to staging and `save_report` on (or, locally, `--save-report` with the staging credential and `PUBLIC_API_URL`, `PUBLIC_API_AUTH0_DOMAIN` and `PUBLIC_API_AUDIENCE` set to the staging values the `Score via API v1` workflow sets): it saves a team report on staging, prints its ID, and writes nothing to Supabase.
+- **Never print or paste a report owner.** Until `scripts/replace_temporary_reports.py --apply` has run and migration 015 has dropped it, the private `app_report_owners` table (migration 014) holds the owner of each older bill's temporary saved report, and whoever has an owner controls that report. Don't query it into the session, a log or the PR.
 - **The household chart (Phase 5b)** still runs locally; it is optional when policyengine-us isn't installed.
 
 ## Household examples (Public API)

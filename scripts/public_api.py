@@ -34,17 +34,23 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   definitionPeriod, adds, subtracts), current_law_id and version, the
   country package version the API runs (routes/metadata_routes.py,
   country.py build_metadata).
-- POST /v2/user-reports?country_id= {"country_id", "legacy_report_id", ...}
+- POST /v2/team-reports?country_id= {"country_id", "legacy_report_id", ...}
   -> result.item.id, a UUID anyone can open at /{country}/report/{uuid}
-  (/v2/shared-reports). A server names the owner with the
-  PolicyEngine-Unauthenticated-User header, a canonical UUID
-  (fastapi_routes/v2/user_auth_support.py). That UUID is the owner's only
-  credential, so the tracker keeps each bill's owner secret (see
-  save_user_report).
-- PATCH /v2/user-reports/{uuid}?country_id= {"legacy_report_id", ...}, as
-  the same owner, points the saved report at another v1 report and keeps its
-  UUID; 404 when the saved report is gone or has another owner, 409 when it
-  is published (fastapi_routes/v2/user_reports/routes.py).
+  (/v2/shared-reports). A team report is a user-report association with no
+  user: API v1 holds it for the server client that created it, whose token
+  must carry the team_reports:write permission, so the tracker's credential
+  is the only one it needs. PATCH /v2/team-reports/{uuid}?country_id=
+  {"legacy_report_id", ...} points it at another v1 report and keeps its
+  UUID; DELETE /v2/team-reports/{uuid}?country_id= deletes it (204). Any
+  other client gets 404 for it (fastapi_routes/v2/user_reports/routes.py).
+- GET /v2/user-reports?country_id=&offset=&limit= -> result.items, a page
+  of one owner's user-report associations, with has_more; DELETE
+  /v2/user-reports/{uuid}?country_id= deletes one (204). A server names the
+  owner with the PolicyEngine-Unauthenticated-User header, a canonical UUID
+  (fastapi_routes/v2/user_auth_support.py). The tracker saved each bill's
+  report that way, under a private owner per bill, before team reports
+  existed; replace_temporary_reports.py uses these two calls once, to
+  delete those temporary associations.
 
 Environment: PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (required),
 PUBLIC_API_URL, PUBLIC_API_AUTH0_DOMAIN and PUBLIC_API_AUDIENCE (production
@@ -101,6 +107,9 @@ APP_URL = "https://policyengine.org"
 COUNTRIES = {"us"}
 REGION = re.compile(r"^(us|state/[a-z]{2}|congressional_district/[a-z]{2}-\d{2})$")
 UNAUTHENTICATED_USER_HEADER = "PolicyEngine-Unauthenticated-User"
+# The page size the tracker asks for when it lists an owner's user-report
+# associations (API v1 allows 1 to 500).
+USER_REPORT_PAGE_SIZE = 100
 # Renew a token this long before Auth0 says it expires.
 TOKEN_MARGIN_SECONDS = 60
 # A household calculation or the metadata on a cold API worker can take
@@ -136,12 +145,21 @@ def _int_id(value, name: str) -> int:
 
 
 def _owner(owner) -> str:
-    """A saved report's owner as a canonical UUID. The error never repeats
-    the value: it is the owner's only credential."""
+    """A temporary user-report association's owner as a canonical UUID. The
+    error never repeats the value: it is the owner's only credential."""
     try:
         return str(uuid.UUID(str(owner)))
     except ValueError:
-        raise ValueError("the saved report's owner must be a UUID") from None
+        raise ValueError("the owner must be a UUID") from None
+
+
+def _association_id(value) -> str:
+    """A user-report association's ID (a team report's too) as a canonical
+    UUID, so it can only ever name one path segment."""
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        raise ValueError("a report's ID must be a UUID") from None
 
 
 def _seconds(value) -> float | None:
@@ -219,6 +237,12 @@ class PublicAPI:
         self.sleep = sleep
         self._token: str | None = None
         self._token_expires = 0.0
+
+    @property
+    def production(self) -> bool:
+        """Whether this is API v1 production, the only API whose reports
+        App v3 at policyengine.org opens."""
+        return self.base_url == DEFAULT_API_URL
 
     @classmethod
     def from_env(cls, **kwargs) -> PublicAPI | None:
@@ -511,14 +535,18 @@ class PublicAPI:
 
     # ---------- v2 ----------
 
-    def _as_owner(self, owner, method: str, path: str, *, params, body) -> dict:
-        """A request made as a saved report's owner. The owner never reaches
-        an error: it is scrubbed from the message, and the body is dropped."""
+    def _as_owner(
+        self, owner, method: str, path: str, *, ok=(200, 201), params, body=None
+    ):
+        """A request made as a temporary user-report association's owner. The
+        owner never reaches an error: it is scrubbed from the message, and
+        the body is dropped."""
         owner = _owner(owner)
         try:
             return self._ok(
                 method,
                 path,
+                ok=ok,
                 params=params,
                 body=body,
                 headers={UNAUTHENTICATED_USER_HEADER: owner},
@@ -540,69 +568,113 @@ class PublicAPI:
             if value
         }
 
-    def save_user_report(
+    def save_team_report(
         self,
         country: str,
         legacy_report_id: int,
         *,
-        owner: str,
         name: str | None = None,
         description: str | None = None,
         source_note: str | None = None,
     ) -> str:
-        """Save the report for an unauthenticated owner; returns its UUID.
-
-        owner is the canonical UUID sent as PolicyEngine-Unauthenticated-User.
-        It is the only credential a signed-out owner has: API v1 accepts any
-        well-formed UUID there, so whoever sends it can rename, repoint or
-        delete the saved report, or sign in and keep it. Pass the bill's
-        private owner (score_via_api.report_owner), never one derived from
-        anything public. There is no default: a saved report whose owner
-        isn't kept could never be changed or deleted."""
+        """Save the v1 report as a team report; returns its UUID, the ID in
+        its link. Only this client (its client ID) can change or delete it
+        later."""
         country_id = _country(country)
         body = {
             "country_id": country_id,
             "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
             **self._presentation(name, description, source_note),
         }
-        payload = self._as_owner(
-            owner,
+        payload = self._ok(
             "POST",
-            "/v2/user-reports",
+            "/v2/team-reports",
             params={"country_id": country_id},
             body=body,
         )
         return str(uuid.UUID(payload["result"]["item"]["id"]))
 
-    def repoint_user_report(
+    def repoint_team_report(
         self,
         country: str,
         report_uuid: str,
         legacy_report_id: int,
         *,
-        owner: str,
         name: str | None = None,
         description: str | None = None,
         source_note: str | None = None,
     ) -> str:
-        """Point a saved report at another v1 report, keeping its UUID and so
-        its link; returns the UUID. Only its owner can: a saved report that
-        is gone or has another owner answers 404, and a published one 409
-        (PublicAPIError.status)."""
+        """Point a team report at another v1 report, keeping its UUID and so
+        its link; returns the UUID. A team report that is gone, or that
+        another client created, answers 404 (PublicAPIError.status)."""
         country_id = _country(country)
-        report_uuid = str(uuid.UUID(str(report_uuid)))
+        report_uuid = _association_id(report_uuid)
         body = {
             "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
             **self._presentation(name, description, source_note),
         }
-        payload = self._as_owner(
-            owner,
+        payload = self._ok(
             "PATCH",
-            f"/v2/user-reports/{report_uuid}",
+            f"/v2/team-reports/{report_uuid}",
             params={"country_id": country_id},
             body=body,
         )
         return str(uuid.UUID(payload["result"]["item"]["id"]))
+
+    def delete_team_report(self, country: str, report_uuid: str) -> bool:
+        """Delete a team report: True when it was deleted, False when API v1
+        has no team report of this client with that ID (404). The v1 report
+        it names stays."""
+        country_id = _country(country)
+        path = f"/v2/team-reports/{_association_id(report_uuid)}"
+        status, payload = self._request(
+            "DELETE", path, params={"country_id": country_id}
+        )
+        if status == 204:
+            return True
+        if status == 404:
+            return False
+        message = payload.get("message") if isinstance(payload, dict) else payload
+        raise PublicAPIError(f"DELETE {path} gave {status}: {message}", status, payload)
+
+    def list_user_reports(self, country: str, *, owner: str) -> list[dict]:
+        """Every user-report association of an owner, oldest first, read a
+        page at a time."""
+        country_id = _country(country)
+        items: list[dict] = []
+        offset = 0
+        while True:
+            payload = self._as_owner(
+                owner,
+                "GET",
+                "/v2/user-reports",
+                params={
+                    "country_id": country_id,
+                    "offset": offset,
+                    "limit": USER_REPORT_PAGE_SIZE,
+                },
+            )
+            page = payload["result"]
+            items.extend(page["items"])
+            if not page.get("has_more") or not page["items"]:
+                return items
+            # API v1 asks for the next page at offset + limit.
+            offset += USER_REPORT_PAGE_SIZE
+
+    def delete_user_report(self, country: str, report_uuid: str, *, owner: str) -> bool:
+        """Delete one of an owner's user-report associations: True when it
+        was deleted, False when it is already gone (404)."""
+        country_id = _country(country)
+        path = f"/v2/user-reports/{_association_id(report_uuid)}"
+        try:
+            self._as_owner(
+                owner, "DELETE", path, ok=(204,), params={"country_id": country_id}
+            )
+        except PublicAPIError as error:
+            if error.status == 404:
+                return False
+            raise
+        return True
 
     @staticmethod
     def report_url(country: str, report_uuid: str) -> str:

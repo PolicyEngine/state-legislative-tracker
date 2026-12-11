@@ -4,9 +4,10 @@ compare_estimates.py). Everything is mocked: no network, no credential.
     uv run --with pytest --with requests --with pyyaml pytest scripts/test_score_via_api.py
 """
 
+import builtins
 import copy
+import inspect
 import json
-import re
 import sys
 import types
 import uuid
@@ -432,9 +433,24 @@ def test_bill_values_never_reach_a_url_path(call):
         call(api)
 
 
-def test_report_record_and_saved_report():
-    owner = str(uuid.uuid4())
-    saved_id = str(uuid.uuid4())
+def _method(target, name):
+    """The function or method a test needs. Before it exists, the test fails
+    on this assertion rather than on an AttributeError."""
+    found = getattr(target, name, None)
+    assert found is not None, f"{name} is missing"
+    return found
+
+
+def _item(association_id, **fields):
+    return {
+        "status": "ok",
+        "message": None,
+        "result": {"item": {"id": association_id, **fields}},
+    }
+
+
+def test_report_record_and_team_report():
+    team_id = str(uuid.uuid4())
     session = FakeSession(
         {
             ("POST", "/us/simulation"): [
@@ -447,16 +463,7 @@ def test_report_record_and_saved_report():
             ("PATCH", "/us/report"): [
                 Response(200, {"status": "ok", "result": {"id": 601}})
             ],
-            ("POST", "/v2/user-reports"): [
-                Response(
-                    201,
-                    {
-                        "status": "ok",
-                        "message": None,
-                        "result": {"item": {"id": saved_id}},
-                    },
-                )
-            ],
+            ("POST", "/v2/team-reports"): [Response(201, _item(team_id, user_id=None))],
         }
     )
     api, _ = api_with(session)
@@ -464,12 +471,8 @@ def test_report_record_and_saved_report():
     assert api.create_simulation("us", "state/ga", 98765) == 502
     assert api.create_report("us", 501, 502, 2027) == 601
     api.complete_report("us", 601, GA_RESULT)
-    assert (
-        api.save_user_report(
-            "us", 601, name="GA HB 12", source_note="note", owner=owner
-        )
-        == saved_id
-    )
+    save_team_report = _method(api, "save_team_report")
+    assert save_team_report("us", 601, name="GA HB 12", source_note="note") == team_id
     sim, _, report, patch, saved = session.calls
     assert sim["json"] == {
         "population_id": "state/ga",
@@ -493,76 +496,174 @@ def test_report_record_and_saved_report():
         "name": "GA HB 12",
         "source_note": "note",
     }
-    assert saved["headers"]["PolicyEngine-Unauthenticated-User"] == owner
-    assert saved["headers"]["Authorization"] == "Bearer tok-1"
+    # The tracker's own server token is the only credential: no made-up owner.
+    assert saved["headers"] == {"Authorization": "Bearer tok-1"}
     assert (
-        pa.PublicAPI.report_url("us", saved_id)
-        == f"https://policyengine.org/us/report/{saved_id}"
+        pa.PublicAPI.report_url("us", team_id)
+        == f"https://policyengine.org/us/report/{team_id}"
     )
 
 
-def test_repoint_keeps_the_saved_report_and_sends_its_owner():
-    owner, saved_id = str(uuid.uuid4()), str(uuid.uuid4())
+def test_repoint_and_delete_a_team_report():
+    team_id = str(uuid.uuid4())
     session = FakeSession(
         {
-            ("PATCH", f"/v2/user-reports/{saved_id}"): [
-                Response(200, {"status": "ok", "result": {"item": {"id": saved_id}}})
-            ]
+            ("PATCH", f"/v2/team-reports/{team_id}"): [Response(200, _item(team_id))],
+            ("DELETE", f"/v2/team-reports/{team_id}"): [Response(204, None)],
         }
     )
     api, _ = api_with(session)
+    repoint_team_report = _method(api, "repoint_team_report")
     assert (
-        api.repoint_user_report(
-            "us", saved_id, 602, owner=owner, name="GA HB 12", source_note="note"
-        )
-        == saved_id
+        repoint_team_report("us", team_id, 602, name="GA HB 12", source_note="note")
+        == team_id
     )
-    (call,) = session.calls
-    assert call["params"] == {"country_id": "us"}
-    assert call["json"] == {
+    assert _method(api, "delete_team_report")("us", team_id) is True
+    patch, delete = session.calls
+    assert patch["params"] == {"country_id": "us"}
+    assert patch["json"] == {
         "legacy_report_id": 602,
         "name": "GA HB 12",
         "source_note": "note",
     }
-    assert call["headers"]["PolicyEngine-Unauthenticated-User"] == owner
+    assert delete["params"] == {"country_id": "us"} and delete["json"] is None
+    for call in session.calls:
+        assert call["headers"] == {"Authorization": "Bearer tok-1"}
 
 
-@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_a_team_report_that_is_gone_is_not_deleted_and_a_refusal_raises():
+    team_id = str(uuid.uuid4())
+    gone = Response(
+        404,
+        {
+            "status": "error",
+            "message": "No team report this server created has this ID in this country.",
+        },
+    )
+    refused = Response(403, {"status": "error", "message": "No team_reports:write."})
+    session = FakeSession({("DELETE", f"/v2/team-reports/{team_id}"): [gone, refused]})
+    api, _ = api_with(session)
+    delete_team_report = _method(api, "delete_team_report")
+    assert delete_team_report("us", team_id) is False
+    with pytest.raises(pa.PublicAPIError) as err:
+        delete_team_report("us", team_id)
+    assert err.value.status == 403
+
+
+def _page(items, offset, has_more):
+    return Response(
+        200,
+        {
+            "status": "ok",
+            "message": None,
+            "result": {
+                "items": items,
+                "offset": offset,
+                "limit": 100,
+                "has_more": has_more,
+            },
+        },
+    )
+
+
+def test_temporary_associations_are_listed_and_deleted_as_their_owner():
+    owner = str(uuid.uuid4())
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    session = FakeSession(
+        {
+            ("GET", "/v2/user-reports"): [
+                _page([{"id": first, "legacy_report_id": 601}], 0, True),
+                _page([{"id": second, "legacy_report_id": 590}], 100, False),
+            ],
+            ("DELETE", f"/v2/user-reports/{first}"): [Response(204, None)],
+            ("DELETE", f"/v2/user-reports/{second}"): [
+                Response(404, {"status": "error", "message": "Not found."})
+            ],
+        }
+    )
+    api, _ = api_with(session)
+    listed = _method(api, "list_user_reports")("us", owner=owner)
+    assert [item["id"] for item in listed] == [first, second]
+    delete_user_report = _method(api, "delete_user_report")
+    assert delete_user_report("us", first, owner=owner) is True
+    assert delete_user_report("us", second, owner=owner) is False  # already gone
+    first_page, second_page, *_ = session.calls
+    assert first_page["params"] == {"country_id": "us", "offset": 0, "limit": 100}
+    assert second_page["params"] == {"country_id": "us", "offset": 100, "limit": 100}
+    for call in session.calls:
+        assert call["headers"]["PolicyEngine-Unauthenticated-User"] == owner
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
 def test_a_refused_owner_request_never_repeats_the_owner(method):
     owner, saved_id = str(uuid.uuid4()), str(uuid.uuid4())
-    path = "/v2/user-reports" if method == "POST" else f"/v2/user-reports/{saved_id}"
+    path = "/v2/user-reports" if method == "GET" else f"/v2/user-reports/{saved_id}"
     refused = Response(
-        404, {"status": "error", "message": f"no saved report for user {owner}"}
+        403, {"status": "error", "message": f"user {owner} may not do that"}
     )
     api, _ = api_with(FakeSession({(method, path): [refused]}))
     with pytest.raises(pa.PublicAPIError) as err:
-        if method == "POST":
-            api.save_user_report("us", 601, owner=owner)
+        if method == "GET":
+            _method(api, "list_user_reports")("us", owner=owner)
         else:
-            api.repoint_user_report("us", saved_id, 601, owner=owner)
-    assert err.value.status == 404 and err.value.body is None
+            _method(api, "delete_user_report")("us", saved_id, owner=owner)
+    assert err.value.status == 403 and err.value.body is None
     assert owner not in str(err.value) and "<owner>" in str(err.value)
     assert err.value.__cause__ is None and err.value.__suppress_context__
 
 
 @pytest.mark.parametrize(
-    "call",
+    "name, args, kwargs",
     [
-        lambda api: api.save_user_report("us", 601, owner=None),
-        lambda api: api.save_user_report("us", 601, owner="not-a-uuid"),
-        lambda api: api.save_user_report("../uk", 601, owner=str(uuid.uuid4())),
-        lambda api: api.repoint_user_report("us", "x/../y", 601, owner=str(uuid.uuid4())),
+        ("save_team_report", ("../uk", 601), {}),
+        ("save_team_report", ("us", "601"), {}),
+        ("repoint_team_report", ("us", "x/../y", 601), {}),
+        ("delete_team_report", ("us", "x/../y"), {}),
+        ("list_user_reports", ("us",), {"owner": "not-a-uuid"}),
+        (
+            "delete_user_report",
+            ("us", "0b8f4e1a-2c3d-4e5f-8a9b-1c2d3e4f5a6b"),
+            {"owner": None},
+        ),
+        (
+            "delete_user_report",
+            ("us", "x/../y"),
+            {"owner": "5d1c9e7a-3b2f-4c6d-9e8f-7a6b5c4d3e2f"},
+        ),
     ],
 )
-def test_saved_report_calls_need_an_owner_and_a_known_country(call):
+def test_report_calls_check_their_values_before_any_request(name, args, kwargs):
     session = FakeSession()
     api, _ = api_with(session)
     with pytest.raises(ValueError) as err:
-        call(api)
+        _method(api, name)(*args, **kwargs)
     assert "not-a-uuid" not in str(err.value)
     assert session.calls == []
-    with pytest.raises(TypeError):  # no random owner nobody keeps
-        api.save_user_report("us", 601)
+
+
+def test_the_tracker_makes_no_owner_for_a_bills_report():
+    # Each bill's report is a team report: API v1 holds it for the tracker's
+    # server client, so there is no owner UUID to make up, keep or leak.
+    for name in ("save_user_report", "repoint_user_report"):
+        assert not hasattr(pa.PublicAPI, name)
+    assert not hasattr(sv, "report_owner")
+
+
+def test_only_api_v1_production_counts_as_production(monkeypatch):
+    for name in ("PUBLIC_API_URL", "PUBLIC_API_AUTH0_DOMAIN", "PUBLIC_API_AUDIENCE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PUBLIC_API_CLIENT_ID", "client-123")
+    monkeypatch.setenv("PUBLIC_API_CLIENT_SECRET", "secret-456")
+
+    def production():
+        api = pa.PublicAPI.from_env(session=FakeSession())
+        return getattr(api, "production", None)
+
+    assert production() is True
+    monkeypatch.setenv("PUBLIC_API_URL", "https://api.policyengine.org/")
+    assert production() is True
+    monkeypatch.setenv("PUBLIC_API_URL", "https://staging-api.policyengine.org")
+    assert production() is False
 
 
 def test_load_env_reads_env_local_then_env(monkeypatch, tmp_path):
@@ -703,12 +804,29 @@ OTHER_RELEASE = (
 
 
 class FakeAPI:
-    def __init__(self, repoint_error=None, bundles=None, no_revenue=False):
+    """API v1 as score_via_api calls it. Any other call fails the test, as an
+    unexpected path does in FakeSession."""
+
+    def __init__(
+        self,
+        repoint_error=None,
+        bundles=None,
+        no_revenue=False,
+        gone=False,
+        production=True,
+    ):
         self.calls = []
         self.next_policy = iter([98765, 98766])
         self.repoint_error = repoint_error
         self.bundles = bundles or {}
         self.no_revenue = no_revenue
+        self.gone = gone  # the bill's team report is gone, or another client's
+        self.production = production
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise AssertionError(f"unexpected API call: {name}")
 
     def create_policy(self, country, data, label):
         self.calls.append(("policy", label))
@@ -739,21 +857,35 @@ class FakeAPI:
         revenue = output["budget"]["state_tax_revenue_impact"]
         self.calls.append(("complete", report_id, revenue))
 
-    def save_user_report(self, country, report_id, **kwargs):
-        self.calls.append(("saved", report_id, kwargs["owner"]))
+    def save_team_report(
+        self, country, report_id, *, name=None, description=None, source_note=None
+    ):
+        self.calls.append(("saved", report_id, name, source_note))
         return SAVED_UUID
 
-    def repoint_user_report(self, country, report_uuid, report_id, **kwargs):
-        self.calls.append(("repointed", report_uuid, report_id, kwargs["owner"]))
+    def repoint_team_report(
+        self,
+        country,
+        report_uuid,
+        report_id,
+        *,
+        name=None,
+        description=None,
+        source_note=None,
+    ):
+        self.calls.append(("repointed", report_uuid, report_id))
         if self.repoint_error:
             raise pa.PublicAPIError("refused", self.repoint_error)
         return report_uuid
 
+    def delete_team_report(self, country, report_uuid):
+        self.calls.append(("deleted", report_uuid))
+        return not self.gone
+
     report_url = staticmethod(pa.PublicAPI.report_url)
 
 
-REPORT_CALLS = {"simulation", "report", "complete", "saved", "repointed"}
-OWNER = "5d1c9e7a-3b2f-4c6d-9e8f-7a6b5c4d3e2f"
+SAVED = ("saved", 601, "GA HB 12", sv.SOURCE_NOTE)
 
 REFORM = {
     "id": "ga-hb12-2027",
@@ -765,10 +897,17 @@ BASELINE = {"gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0499}}
 QUIET = {"log": lambda *a: None}
 
 
-def _scored(api, years, owner=OWNER, **kwargs):
+def _save_report(api, scored, **kwargs):
+    """save_report() as a --write or --save-report run calls it."""
+    takes_owner = "owner" in inspect.signature(sv.save_report).parameters
+    assert not takes_owner, "save_report still takes a made-up owner"
+    return sv.save_report(api, scored, **kwargs)
+
+
+def _scored(api, years, **kwargs):
     """score(), then save_report() as a --write run does."""
     scored = sv.score(api, REFORM, years, **QUIET)
-    scored.update(sv.save_report(api, scored, owner, **kwargs, **QUIET))
+    scored.update(_save_report(api, scored, **kwargs, **QUIET))
     return scored
 
 
@@ -782,16 +921,18 @@ def test_score_runs_each_year_and_saves_nothing():
     assert scored["report_id"] is None and scored["app_report_url"] is None
 
 
-def test_save_report_holds_the_latest_year_under_the_owner():
+def test_save_report_saves_a_team_report_holding_the_latest_year():
     api = FakeAPI()
     scored = _scored(api, [2027, 2028])
     # The baseline simulation uses the stored current-law policy (2).
     assert ("simulation", "state/ga", 2) in api.calls
     assert ("report", 502, 505, 2028) in api.calls
     assert ("complete", 601, -707_000_000.0) in api.calls  # 2028's result
-    assert ("saved", 601, OWNER) in api.calls
+    assert SAVED in api.calls
     assert (scored["report_id"], scored["app_report_id"]) == (601, SAVED_UUID)
-    assert scored["app_report_url"] == f"https://policyengine.org/us/report/{SAVED_UUID}"
+    assert (
+        scored["app_report_url"] == f"https://policyengine.org/us/report/{SAVED_UUID}"
+    )
 
 
 def test_a_multi_year_record_matches_compute_impacts():
@@ -855,7 +996,7 @@ def test_an_enacted_bill_scores_over_its_baseline_policy():
         "baseline": {"gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0519}},
     }
     scored = sv.score(api, reform, [2027], **QUIET)
-    sv.save_report(api, scored, OWNER, **QUIET)
+    _save_report(api, scored, **QUIET)
     assert ("economy", 98765, 98766, "state/ga", 2027) in api.calls
     assert ("simulation", "state/ga", 98766) in api.calls
     assert sv.baseline_values(reform) == {
@@ -863,38 +1004,38 @@ def test_an_enacted_bill_scores_over_its_baseline_policy():
     }
 
 
-def test_a_rerun_points_the_bills_saved_report_at_the_new_numbers():
+def test_a_rerun_points_the_bills_team_report_at_the_new_numbers():
     api = FakeAPI()
     scored = _scored(api, [2027], existing=EXISTING_UUID)
-    assert ("repointed", EXISTING_UUID, 601, OWNER) in api.calls
+    assert ("repointed", EXISTING_UUID, 601) in api.calls
     assert not any(call[0] == "saved" for call in api.calls)
     assert scored["app_report_id"] == EXISTING_UUID
 
 
-@pytest.mark.parametrize(
-    "status, reason", [(404, "isn't under the stored owner"), (409, "is published")]
-)
-def test_a_saved_report_that_cant_be_repointed_is_left_and_a_new_one_saved(
-    status, reason
-):
-    api = FakeAPI(repoint_error=status)
+def test_a_link_that_isnt_this_clients_team_report_gets_a_new_one():
+    # 404: the team report is gone, another client made it, or the link is a
+    # temporary user-report association from before team reports.
+    api = FakeAPI(repoint_error=404)
     scored = sv.score(api, REFORM, [2027], **QUIET)
     logged = []
-    report = sv.save_report(
-        api, scored, OWNER, existing=EXISTING_UUID, log=logged.append
-    )
-    assert ("repointed", EXISTING_UUID, 601, OWNER) in api.calls
-    assert ("saved", 601, OWNER) in api.calls
+    report = _save_report(api, scored, existing=EXISTING_UUID, log=logged.append)
+    assert ("repointed", EXISTING_UUID, 601) in api.calls
+    assert SAVED in api.calls
     assert report["app_report_id"] == SAVED_UUID
-    assert any(reason in line and EXISTING_UUID in line for line in logged)
-    assert not any(OWNER in line for line in logged)
+    assert any(
+        "isn't a team report of this client" in line and EXISTING_UUID in line
+        for line in logged
+    )
 
 
-def test_any_other_repoint_failure_stops_the_run():
-    api = FakeAPI(repoint_error=500)
+# 400: after API v1 moves report outputs to API v2, a moved team report
+# refuses another API v1 report.
+@pytest.mark.parametrize("status", [400, 409, 500])
+def test_any_other_repoint_failure_stops_the_run(status):
+    api = FakeAPI(repoint_error=status)
     scored = sv.score(api, REFORM, [2027], **QUIET)
     with pytest.raises(pa.PublicAPIError):
-        sv.save_report(api, scored, OWNER, existing=EXISTING_UUID, **QUIET)
+        _save_report(api, scored, existing=EXISTING_UUID, **QUIET)
     assert not any(call[0] == "saved" for call in api.calls)
 
 
@@ -994,10 +1135,10 @@ def test_write_raises_any_other_database_error(capsys):
     assert "Warning" not in capsys.readouterr().out
 
 
-# ============== the saved report's owner ==============
+# ============== the bill's rows in Supabase ==============
 
 
-class OwnerQuery:
+class BillQuery:
     def __init__(self, db, table):
         self.db, self.table, self.op, self.filters = db, table, None, {}
 
@@ -1023,17 +1164,6 @@ class OwnerQuery:
         failure = db.error(self.op) if db.error else None
         if failure:
             raise failure
-        if self.table == "app_report_owners":
-            if self.op[0] == "select":
-                row = db.owners.get(self.filters["reform_id"])
-                return types.SimpleNamespace(data=[{"owner_uuid": row}] if row else [])
-            if self.op[0] == "upsert":
-                row, kwargs = self.op[1], self.op[2]
-                assert kwargs == {"on_conflict": "reform_id", "ignore_duplicates": True}
-                if db.racer:  # another run stores its owner first
-                    db.owners.setdefault(row["reform_id"], db.racer)
-                db.owners.setdefault(row["reform_id"], row["owner_uuid"])
-                return types.SimpleNamespace(data=[])
         if self.table == "research" and self.op[0] == "select":
             if self.op[1] == "app_report_id":
                 return types.SimpleNamespace(
@@ -1044,6 +1174,7 @@ class OwnerQuery:
             )
         if self.table == "research" and self.op[0] == "update":
             db.research_report = self.op[1].get("app_report_id", db.research_report)
+            db.research_url = self.op[1].get("app_report_url", db.research_url)
         if self.table == "reform_impacts" and self.op[0] == "select":
             return types.SimpleNamespace(
                 data=[
@@ -1054,81 +1185,41 @@ class OwnerQuery:
                     }
                 ]
             )
+        if self.table == "reform_impacts" and self.op[0] == "update":
+            db.notes = self.op[1].get("model_notes", db.notes)
         return types.SimpleNamespace(data=[])
 
 
-class OwnerDB:
-    def __init__(self, owners=None, error=None, racer=None):
-        self.owners, self.error, self.racer, self.log = (
-            dict(owners or {}),
-            error,
-            racer,
-            [],
-        )
+class BillDB:
+    def __init__(self, error=None):
+        self.error, self.log = error, []
         self.research_report = None  # research.app_report_id
+        self.research_url = None  # research.app_report_url
         self.notes = {}  # reform_impacts.model_notes
 
     def table(self, name):
-        return OwnerQuery(self, name)
+        return BillQuery(self, name)
 
 
-def test_a_bill_gets_a_random_owner_once_and_keeps_it():
-    db = OwnerDB()
-    owner = sv.report_owner(db, "ga-hb12-2027")
-    assert uuid.UUID(owner).version == 4
-    assert db.owners == {"ga-hb12-2027": owner}
-    # The next run reads it back and stores nothing.
-    writes = len(db.log)
-    assert sv.report_owner(db, "ga-hb12-2027") == owner
-    assert [entry[1] for entry in db.log[writes:]] == ["select"]
+def test_the_report_link_falls_back_to_model_notes_before_migration_010(capsys):
+    store_report_link = _method(sv, "store_report_link")
 
-
-def test_an_owner_cant_be_worked_out_from_the_reform_id():
-    # The old derivation from the public reform ID, which anyone could repeat.
-    derived = str(uuid.uuid5(uuid.NAMESPACE_URL, "policyengine-tracker:ga-hb12-2027"))
-    owners = {sv.report_owner(OwnerDB(), "ga-hb12-2027") for _ in range(5)}
-    assert len(owners) == 5 and derived not in owners
-    assert not hasattr(pa, "owner_for")
-
-
-def test_two_runs_at_once_share_the_first_owner_stored():
-    first = str(uuid.uuid4())
-    db = OwnerDB(racer=first)
-    assert sv.report_owner(db, "ga-hb12-2027") == first
-
-
-def test_no_owners_table_stops_before_saving(capsys):
-    def missing(op):
-        return Exception(
-            "{'code': 'PGRST205', 'message': \"Could not find the table "
-            "'public.app_report_owners' in the schema cache\"}"
-        )
-
-    with pytest.raises(SystemExit) as stop:
-        sv.report_owner(OwnerDB(error=missing), "ga-hb12-2027")
-    assert "014_add_app_report_owners.sql" in str(stop.value)
-
-
-def test_a_database_error_never_repeats_the_owner():
-    def refused(op):
-        if op[0] == "upsert":
-            return Exception(
-                f"Failing row contains (ga-hb12-2027, {op[1]['owner_uuid']})"
-            )
+    def no_010(op):
+        if op[0] == "update" and "app_report_id" in op[1]:
+            return _pgrst204("app_report_id", "research")
         return None
 
-    with pytest.raises(RuntimeError) as err:
-        sv.report_owner(OwnerDB(error=refused), "ga-hb12-2027")
-    assert "<owner>" in str(err.value)
-    assert not re.search(
-        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
-        str(err.value),
-    )
-    assert err.value.__cause__ is None and err.value.__suppress_context__
+    db = BillDB(error=no_010)
+    db.notes = {"keep": True}
+    url = f"https://policyengine.org/us/report/{SAVED_UUID}"
+    store_report_link(db, "ga-hb12-2027", SAVED_UUID, url)
+    assert db.notes == {"keep": True, "app_report_url": url}
+    store_report_link(db, "ga-hb12-2027", None, None)
+    assert db.notes == {"keep": True}
 
 
 def test_saved_report_id_reads_research_then_the_pre_010_link():
-    db = OwnerDB()
+    db = BillDB()
     assert sv.saved_report_id(db, "ga-hb12-2027") is None
     db.research_report = EXISTING_UUID
     assert sv.saved_report_id(db, "ga-hb12-2027") == EXISTING_UUID
@@ -1140,7 +1231,7 @@ def test_saved_report_id_reads_research_then_the_pre_010_link():
             )
         return None
 
-    db = OwnerDB(error=no_010)
+    db = BillDB(error=no_010)
     db.notes = {"app_report_url": f"https://policyengine.org/us/report/{EXISTING_UUID}"}
     assert sv.saved_report_id(db, "ga-hb12-2027") == EXISTING_UUID
 
@@ -1161,67 +1252,170 @@ def _reform_file(tmp_path):
     return reform_file
 
 
-def test_write_run_saves_under_the_stored_owner_and_never_prints_it(
+def _run(argv):
+    """main()'s exit code, an argparse refusal included."""
+    try:
+        return sv.main(argv)
+    except SystemExit as stop:
+        return stop.code
+
+
+def test_a_write_run_saves_a_team_report_and_keeps_no_owner(
     monkeypatch, capsys, tmp_path
 ):
-    api = FakeAPI()
-    db = OwnerDB()
-    monkeypatch.setattr(sv.PublicAPI, "from_env", classmethod(lambda cls: api))
-    monkeypatch.setitem(
-        sys.modules, "supabase", types.SimpleNamespace(create_client=lambda *a: db)
-    )
-    monkeypatch.setenv("SUPABASE_URL", "https://example.invalid")
-    monkeypatch.setenv("SUPABASE_KEY", "test")
+    api, db = FakeAPI(), BillDB()
+    _cli(monkeypatch, api, db)
     out_file = tmp_path / "out.json"
-    assert (
-        sv.main(
-            [
-                "--reform-id",
-                "ga-hb12-2027",
-                "--year",
-                "2027",
-                "--write",
-                "--output",
-                str(out_file),
-            ]
-        )
-        == 0
-    )
-    owner = db.owners["ga-hb12-2027"]
-    assert ("saved", 601, owner) in api.calls
-    # Stored before any compute.
-    first_owner_call = next(
-        i for i, entry in enumerate(db.log) if entry[0] == "app_report_owners"
-    )
-    assert first_owner_call < next(
-        i
-        for i, entry in enumerate(db.log)
-        if entry[0] == "reform_impacts" and entry[1] != "select"
-    )
-    printed = capsys.readouterr()
-    assert owner not in printed.out + printed.err
-    assert owner not in out_file.read_text()
-    # Only the private table holds it.
-    for table, op, args, _ in db.log:
-        if table != "app_report_owners":
-            assert owner not in json.dumps(args, default=str)
+    args = [
+        "--reform-id", "ga-hb12-2027", "--year", "2027", "--write",
+        "--output", str(out_file),
+    ]  # fmt: skip
+    assert _run(args) == 0
+    assert SAVED in api.calls
+    assert db.research_report == SAVED_UUID
+    assert db.research_url == f"https://policyengine.org/us/report/{SAVED_UUID}"
+    assert json.loads(out_file.read_text())["app_report_id"] == SAVED_UUID
+    assert not any(table == "app_report_owners" for table, *_ in db.log)
 
 
-def test_a_rerun_with_write_keeps_the_bills_saved_report(monkeypatch, capsys):
-    api, db = FakeAPI(), OwnerDB()
+def _refuse_upsert(op):
+    if op[0] == "upsert":
+        return Exception("{'code': '57014', 'message': 'canceling statement'}")
+    return None
+
+
+def test_a_write_that_stores_no_link_deletes_its_new_team_report(monkeypatch, capsys):
+    # API v1 has no listing of a client's team reports: one the bill doesn't
+    # link to could never be found again.
+    api, db = FakeAPI(), BillDB(error=_refuse_upsert)
+    _cli(monkeypatch, api, db)
+    with pytest.raises(Exception, match="57014"):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert api.calls[-1] == ("deleted", SAVED_UUID)
+    assert db.research_report is None
+    assert f"deleted team report {SAVED_UUID}" in capsys.readouterr().out
+
+
+def test_a_write_that_stores_no_link_keeps_the_bills_own_team_report(monkeypatch):
+    api, db = FakeAPI(), BillDB(error=_refuse_upsert)
+    db.research_report = EXISTING_UUID
+    _cli(monkeypatch, api, db)
+    with pytest.raises(Exception, match="57014"):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert ("repointed", EXISTING_UUID, 601) in api.calls
+    assert not any(call[0] == "deleted" for call in api.calls)
+    assert db.research_report == EXISTING_UUID
+
+
+def test_an_interrupted_write_deletes_its_new_team_report(monkeypatch):
+    def interrupt_the_upsert(op):
+        return KeyboardInterrupt() if op[0] == "upsert" else None
+
+    api, db = FakeAPI(), BillDB(error=interrupt_the_upsert)
+    _cli(monkeypatch, api, db)
+    with pytest.raises(KeyboardInterrupt):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert api.calls[-1] == ("deleted", SAVED_UUID)
+
+
+def test_a_failure_after_the_link_is_stored_keeps_the_team_report(monkeypatch):
+    real_print = builtins.print
+
+    def broken_pipe(*args, **kwargs):
+        if args and "saved to reform_impacts" in str(args[0]):
+            raise BrokenPipeError
+        real_print(*args, **kwargs)
+
+    api, db = FakeAPI(), BillDB()
+    _cli(monkeypatch, api, db)
+    monkeypatch.setattr(builtins, "print", broken_pipe)
+    with pytest.raises(BrokenPipeError):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert db.research_report == SAVED_UUID
+    assert not any(call[0] == "deleted" for call in api.calls)
+
+
+def _delete_unlinked(api, db, report_uuid):
+    """delete_unlinked_report as main calls it, for the bill ga-hb12-2027."""
+    parameters = inspect.signature(sv.delete_unlinked_report).parameters
+    assert "supabase" in parameters, "the clean-up doesn't read the bill's link"
+    sv.delete_unlinked_report(api, db, "ga-hb12-2027", report_uuid)
+
+
+def test_an_unlinked_team_report_already_gone_is_not_reported_deleted(capsys):
+    api = FakeAPI(gone=True)
+    _delete_unlinked(api, BillDB(), SAVED_UUID)
+    printed = capsys.readouterr().out
+    assert f"deleted team report {SAVED_UUID}" not in printed
+    assert SAVED_UUID in printed
+
+
+class LinkCommitsThenRaises(BillDB):
+    """The research update commits, then the client raises, as on a
+    connection dropped while the answer is read."""
+
+    def table(self, name):
+        query = super().table(name)
+        if name == "research":
+            execute = query.execute
+
+            def commit_then_raise():
+                result = execute()
+                if query.op[0] == "update":
+                    raise ConnectionError("connection reset reading the response")
+                return result
+
+            query.execute = commit_then_raise
+        return query
+
+
+def test_a_link_stored_before_the_failure_keeps_its_team_report(monkeypatch, capsys):
+    api, db = FakeAPI(), LinkCommitsThenRaises()
+    _cli(monkeypatch, api, db)
+    with pytest.raises(ConnectionError):
+        _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"])
+    assert db.research_report == SAVED_UUID
+    assert not any(call[0] == "deleted" for call in api.calls)
+    assert f"kept team report {SAVED_UUID}" in capsys.readouterr().out
+
+
+def test_a_clean_up_that_cant_read_the_link_keeps_the_team_report(capsys):
+    def refuse_reads(op):
+        if op[0] == "select":
+            return ConnectionError("connection refused")
+        return None
+
+    api = FakeAPI()
+    _delete_unlinked(api, BillDB(error=refuse_reads), SAVED_UUID)
+    assert api.calls == []
+    assert f"kept team report {SAVED_UUID}" in capsys.readouterr().out
+
+
+def test_a_write_stores_the_link_before_writing_output(monkeypatch, tmp_path):
+    api, db = FakeAPI(), BillDB()
+    _cli(monkeypatch, api, db)
+    out = tmp_path / "missing" / "out.json"
+    args = [
+        "--reform-id", "ga-hb12-2027", "--year", "2027", "--write",
+        "--output", str(out),
+    ]  # fmt: skip
+    with pytest.raises(FileNotFoundError):
+        _run(args)
+    assert db.research_report == SAVED_UUID
+    assert not any(call[0] == "deleted" for call in api.calls)
+
+
+def test_a_rerun_with_write_keeps_the_bills_team_report(monkeypatch):
+    api, db = FakeAPI(), BillDB()
     _cli(monkeypatch, api, db)
     args = ["--reform-id", "ga-hb12-2027", "--year", "2027", "--write"]
-    assert sv.main(args) == 0
-    owner = db.owners["ga-hb12-2027"]
-    assert ("saved", 601, owner) in api.calls
+    assert _run(args) == 0
     assert db.research_report == SAVED_UUID
     api.calls.clear()
-    assert sv.main(args) == 0
-    assert ("repointed", SAVED_UUID, 601, owner) in api.calls
+    assert _run(args) == 0
+    assert ("repointed", SAVED_UUID, 601) in api.calls
     assert not any(call[0] == "saved" for call in api.calls)
     assert db.research_report == SAVED_UUID  # the same link
-    printed = capsys.readouterr()
-    assert owner not in printed.out + printed.err
 
 
 def test_a_run_without_write_saves_no_report(monkeypatch, capsys, tmp_path):
@@ -1251,6 +1445,115 @@ def test_a_run_without_write_saves_no_report(monkeypatch, capsys, tmp_path):
     stored = json.loads(out.read_text())
     assert stored["app_report_id"] is None and stored["app_report_url"] is None
     assert stored["record"]["model_notes"]["analysis_year"] == 2028
+
+
+@pytest.mark.parametrize("production", [True, False])
+def test_save_report_saves_a_team_report_and_writes_nothing_to_supabase(
+    monkeypatch, capsys, tmp_path, production
+):
+    api = FakeAPI(production=production)
+    _cli(monkeypatch, api)  # no Supabase client: creating one fails the test
+    out = tmp_path / "out.json"
+    args = [
+        "--reform-json", str(_reform_file(tmp_path)), "--year", "2027",
+        "--save-report", "--output", str(out),
+    ]  # fmt: skip
+    assert _run(args) == 0
+    assert SAVED in api.calls
+    assert not any(call[0] == "repointed" for call in api.calls)
+    printed = capsys.readouterr().out
+    assert f"team report {SAVED_UUID}" in printed
+    stored = json.loads(out.read_text())
+    assert stored["app_report_id"] == SAVED_UUID
+    # App v3 at policyengine.org reads API v1 production only, so a team
+    # report saved anywhere else gets no link there.
+    link = f"https://policyengine.org/us/report/{SAVED_UUID}"
+    assert (link in printed) is production
+    assert stored["app_report_url"] == (link if production else None)
+
+
+def test_save_report_with_a_reform_id_only_reads_supabase(monkeypatch):
+    api, db = FakeAPI(), BillDB()
+    db.research_report = EXISTING_UUID
+    _cli(monkeypatch, api, db)
+    assert _run(["--reform-id", "ga-hb12-2027", "--year", "2027", "--save-report"]) == 0
+    assert SAVED in api.calls
+    # Never the bill's own team report: a new one each run.
+    assert not any(call[0] == "repointed" for call in api.calls)
+    assert {op for _, op, _, _ in db.log} == {"select"}
+    assert db.research_report == EXISTING_UUID
+
+
+def test_save_report_and_write_are_one_or_the_other(monkeypatch, capsys, tmp_path):
+    api = FakeAPI()
+    _cli(monkeypatch, api)
+    args = ["--reform-json", str(_reform_file(tmp_path)), "--write", "--save-report"]
+    assert _run(args) == 2
+    assert "not allowed with argument" in capsys.readouterr().err
+    assert api.calls == []
+
+
+@pytest.mark.parametrize("flag", ["--write", "--delete-report"])
+def test_writing_a_bills_link_needs_api_v1_production(monkeypatch, capsys, flag):
+    api, db = FakeAPI(production=False), BillDB()
+    _cli(monkeypatch, api, db)
+    assert _run(["--reform-id", "ga-hb12-2027", flag]) == 2
+    assert "API v1 production" in capsys.readouterr().err
+    assert api.calls == [] and db.log == []
+
+
+def test_delete_report_deletes_the_bills_team_report_and_clears_its_link(
+    monkeypatch, capsys
+):
+    api, db = FakeAPI(), BillDB()
+    db.research_report = EXISTING_UUID
+    db.research_url = f"https://policyengine.org/us/report/{EXISTING_UUID}"
+    _cli(monkeypatch, api, db)
+    assert _run(["--reform-id", "ga-hb12-2027", "--delete-report"]) == 0
+    assert api.calls == [("deleted", EXISTING_UUID)]  # nothing scored
+    assert db.research_report is None and db.research_url is None
+    assert f"deleted team report {EXISTING_UUID}" in capsys.readouterr().out
+
+
+def test_delete_report_clears_a_link_api_v1_no_longer_holds(monkeypatch, capsys):
+    api, db = FakeAPI(gone=True), BillDB()
+    db.research_report = EXISTING_UUID
+    _cli(monkeypatch, api, db)
+    assert _run(["--reform-id", "ga-hb12-2027", "--delete-report"]) == 0
+    assert api.calls == [("deleted", EXISTING_UUID)]
+    assert db.research_report is None
+    assert "no team report of this client" in capsys.readouterr().out
+
+
+def test_delete_report_without_a_report_changes_nothing(monkeypatch, capsys):
+    api, db = FakeAPI(), BillDB()
+    _cli(monkeypatch, api, db)
+    assert _run(["--reform-id", "ga-hb12-2027", "--delete-report"]) == 0
+    assert api.calls == []
+    assert {op for _, op, _, _ in db.log} == {"select"}
+    assert "has no report to delete" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "flags, message",
+    [
+        (["--reform-json", "reform.json"], "--delete-report needs --reform-id"),
+        (
+            ["--reform-id", "ga-hb12-2027", "--year", "2027"],
+            "--delete-report scores nothing",
+        ),
+        (
+            ["--reform-id", "ga-hb12-2027", "--output", "out.json"],
+            "--delete-report scores nothing",
+        ),
+    ],
+)
+def test_delete_report_takes_only_a_stored_bill(monkeypatch, capsys, flags, message):
+    api, db = FakeAPI(), BillDB()
+    _cli(monkeypatch, api, db)
+    assert _run([*flags, "--delete-report"]) == 2
+    assert message in capsys.readouterr().err
+    assert api.calls == [] and db.log == []
 
 
 @pytest.mark.parametrize(
@@ -1283,11 +1586,11 @@ def test_analysis_years():
 
 
 def test_a_missing_revenue_prints_n_a_and_still_writes(monkeypatch, capsys, tmp_path):
-    api, db = FakeAPI(no_revenue=True), OwnerDB()
+    api, db = FakeAPI(no_revenue=True), BillDB()
     _cli(monkeypatch, api, db)
     out = tmp_path / "out.json"
     args = ["--reform-id", "ga-hb12-2027", "--write", "--output", str(out)]
-    assert sv.main(args) == 0
+    assert _run(args) == 0
     assert "revenue change n/a (2027)" in capsys.readouterr().out
     stored = json.loads(out.read_text())
     assert stored["record"]["budgetary_impact"]["stateRevenueImpact"] is None
