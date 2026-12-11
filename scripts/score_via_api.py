@@ -3,9 +3,9 @@
 
 The numbers are then App v3's numbers: the same dataset (the ACS local-area
 release for a state) and model version, from the same cache. A --write run
-also saves an App v3 report anyone can open, and the bill's review PR links
-it. A run without --write scores only: it saves no report, so it leaves
-nothing behind in App v3.
+also saves an App v3 report anyone can open, as a team report, and the bill's
+review PR links it. A run without --write or --save-report scores only: it
+saves no report, so it leaves nothing behind in App v3.
 
 The result is written in the shapes scripts/compute_impacts.py writes
 (scripts/db_schema.py), so the tracker and App v3 read it unchanged. Two
@@ -23,19 +23,37 @@ Usage:
     python scripts/score_via_api.py --reform-id ga-hb12-2027 --write
     python scripts/score_via_api.py --reform-json /tmp/reform-config.json --output out.json
     python scripts/score_via_api.py --reform-id ok-sb2156 --year 2026 --multi-year --through 2028 --write
+    python scripts/score_via_api.py --reform-json /tmp/reform-config.json --save-report
+    python scripts/score_via_api.py --reform-id ga-hb12-2027 --delete-report
 
 --through needs --multi-year and a year no earlier than --year (or the
 reform's first year). The saved report shows the latest year scored, the
-year the record's root fields hold. A bill that already has a saved report
-from an earlier --write run keeps it: it is pointed at the new numbers, so
-its link stays the same (save_report).
+year the record's root fields hold.
 
-Needs PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (scripts/public_api.py);
---reform-id and --write also need SUPABASE_URL and SUPABASE_KEY, and --write
-needs migration 014 (the private table that holds each bill's saved-report
-owner; see report_owner). They can be set in .env.local or .env. A reform
-that names a built-in policyengine-us reform (_use_reform) has no Public API
-form and is refused: score it with compute_impacts.py.
+Each bill's report is a team report: a user-report association with no user,
+which API v1 holds for the tracker's own server client (save_report). A bill
+that already has one from an earlier --write run keeps it: it is pointed at
+the new numbers, so its link stays the same.
+
+- --write saves or repoints the bill's team report, upserts reform_impacts
+  and stores the link on the bill (research.app_report_id and
+  app_report_url).
+- --save-report saves a new team report and writes nothing to Supabase: a
+  run against API v1 staging, or a look at a report before --write. On any
+  API but API v1 production it prints the team report's ID only, since App
+  v3 at policyengine.org opens API v1 production's reports alone.
+- --delete-report deletes the bill's team report and clears its link,
+  scoring nothing.
+
+--write and --delete-report change the link App v3 at policyengine.org
+follows, so they run against API v1 production only.
+
+Needs PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (scripts/public_api.py):
+a server client whose token carries the team_reports:write permission
+for --write, --save-report and --delete-report. --reform-id, --write and --delete-report
+also need SUPABASE_URL and SUPABASE_KEY. They can be set in .env.local or
+.env. A reform that names a built-in policyengine-us reform (_use_reform)
+has no Public API form and is refused: score it with compute_impacts.py.
 """
 
 from __future__ import annotations
@@ -55,9 +73,6 @@ from public_api import PublicAPI, PublicAPIError, load_env  # noqa: E402
 
 COUNTRY = "us"
 SOURCE_NOTE = "Scored by the state legislative tracker through the Public API"
-# Each bill's saved-report owner: private, closed to the app's anon role.
-OWNERS_TABLE = "app_report_owners"
-OWNERS_MIGRATION = "scripts/sql/014_add_app_report_owners.sql"
 # Which Congress's districts a dataset assigns households to, for the map.
 DISTRICT_CONGRESS = {"microcosm-us-2024-local": 119, "policyengine-us-data": 119}
 INTRA_LABELS = {
@@ -296,7 +311,7 @@ def analysis_years(year: int, through: int | None, multi_year: bool) -> list[int
 
 def score(api, reform: dict, years: list[int], *, log=print) -> dict:
     """Run the reform for each year. Nothing is saved in App v3 here:
-    save_report does that, on --write runs only.
+    save_report does that, on --write and --save-report runs only.
 
     reform: {"id", "state", "label", "reform", "baseline"?} (publish-reform's
     config shape). The dataset is the latest year's, as the record's root
@@ -328,7 +343,7 @@ def score(api, reform: dict, years: list[int], *, log=print) -> dict:
         "baseline_policy_id": baseline_id,
         "region": region,
         "label": label,
-        # Set by save_report on a --write run.
+        # Set by save_report on a --write or --save-report run.
         "report_id": None,
         "app_report_id": None,
         "app_report_url": None,
@@ -340,20 +355,21 @@ def score(api, reform: dict, years: list[int], *, log=print) -> dict:
     }
 
 
-def save_report(
-    api, scored: dict, owner: str, *, existing: str | None = None, log=print
-) -> dict:
-    """Save the App v3 report for a --write run: two simulations, a report
-    holding the latest year's result (the year record_for puts at the root),
-    and the saved report readers open, under the bill's private owner
-    (report_owner). Returns {report_id, app_report_id, app_report_url}.
+def save_report(api, scored: dict, *, existing: str | None = None, log=print) -> dict:
+    """Save the App v3 report: two simulations, a report holding the latest
+    year's result (the year record_for puts at the root), and the team report
+    readers open, which API v1 holds for this server client. Returns
+    {report_id, app_report_id, app_report_url}; app_report_url is None on any
+    API but API v1 production, whose reports alone App v3 at policyengine.org
+    opens.
 
-    existing is the bill's saved report from an earlier --write run
+    existing is the bill's team report from an earlier --write run
     (saved_report_id). It is pointed at the new report, keeping its UUID and
-    link, so reruns leave no old saved report behind. When it can't be
-    (404: it is gone, or was saved under another owner before migration 014;
-    409: it is published), a new one is saved and the old one is left as it
-    is. The owner is never printed."""
+    link, so reruns leave no old team report behind. When API v1 has no team
+    report of this client with that ID (404: it is gone, another client
+    created it, or it is a user-report association saved before team
+    reports), a new team report is saved and the old one is left as it is.
+    Any other refusal stops the run."""
     year = scored["years"][-1]
     region = scored["region"]
     # The economy route reads policy 0 as current law; a simulation needs the
@@ -368,26 +384,29 @@ def save_report(
     report_uuid = None
     if existing:
         try:
-            report_uuid = api.repoint_user_report(
-                COUNTRY, existing, report_id, owner=owner, **fields
-            )
-            log(f"  pointed the bill's saved report at report {report_id} ({year})")
-        except PublicAPIError as e:
-            if e.status not in (404, 409):
-                raise
-            reason = (
-                "is published" if e.status == 409 else "isn't under the stored owner"
+            report_uuid = api.repoint_team_report(
+                COUNTRY, existing, report_id, **fields
             )
             log(
-                f"  the bill's saved report {existing} {reason} ({e.status}); "
-                "saving a new one and leaving that one as it is"
+                f"  pointed the bill's team report {report_uuid} at report "
+                f"{report_id} ({year})"
+            )
+        except PublicAPIError as error:
+            if error.status != 404:
+                raise
+            log(
+                f"  the bill's report {existing} isn't a team report of this client "
+                "(404); saving a new team report and leaving that one as it is"
             )
     if report_uuid is None:
-        report_uuid = api.save_user_report(COUNTRY, report_id, owner=owner, **fields)
+        report_uuid = api.save_team_report(COUNTRY, report_id, **fields)
+        log(f"  saved team report {report_uuid} for report {report_id} ({year})")
     return {
         "report_id": report_id,
         "app_report_id": report_uuid,
-        "app_report_url": api.report_url(COUNTRY, report_uuid),
+        "app_report_url": (
+            api.report_url(COUNTRY, report_uuid) if api.production else None
+        ),
     }
 
 
@@ -538,64 +557,10 @@ def _missing_column(err, columns=REPORT_COLUMNS) -> bool:
     )
 
 
-def _missing_table(err) -> bool:
-    return any(code in str(err) for code in ("PGRST205", "42P01"))
-
-
-def _owner_rows(supabase, reform_id: str) -> list:
-    return (
-        supabase.table(OWNERS_TABLE)
-        .select("owner_uuid")
-        .eq("reform_id", reform_id)
-        .execute()
-        .data
-    )
-
-
-def report_owner(supabase, reform_id: str) -> str:
-    """The owner of the bill's saved App v3 report: a random UUID, made on
-    the bill's first --write run and reused after, so its saved reports stay
-    together and can be deleted when ownerless saved reports arrive.
-
-    API v1 takes the PolicyEngine-Unauthenticated-User UUID as a signed-out
-    owner's only credential: anyone who has it can rename, repoint or delete
-    the bill's saved report, or sign in and keep it. So it is never derived
-    from the reform ID or anything else public, and it lives only in
-    app_report_owners (014), which the app's anon key can't read. Never print
-    it, or write it to a public table, a file, a PR or a log."""
-    candidate = str(uuid.uuid4())
-    try:
-        rows = _owner_rows(supabase, reform_id)
-        if not rows:
-            # Two runs for one bill at once: the first insert wins and both
-            # read it back.
-            supabase.table(OWNERS_TABLE).upsert(
-                {"reform_id": reform_id, "owner_uuid": candidate},
-                on_conflict="reform_id",
-                ignore_duplicates=True,
-            ).execute()
-            rows = _owner_rows(supabase, reform_id)
-    except Exception as e:
-        if _missing_table(e):
-            raise SystemExit(
-                f"{OWNERS_TABLE} doesn't exist yet: apply {OWNERS_MIGRATION} before "
-                "saving a report with --write (or score without --write)"
-            ) from None
-        # A database error can echo the row it refused; keep the owner out.
-        raise RuntimeError(
-            f"couldn't read or store the report owner: "
-            f"{str(e).replace(candidate, '<owner>')}"
-        ) from None
-    if not rows:
-        raise SystemExit(f"{reform_id}: no report owner stored in {OWNERS_TABLE}")
-    return str(uuid.UUID(str(rows[0]["owner_uuid"])))
-
-
 def saved_report_id(supabase, reform_id: str) -> str | None:
-    """The bill's saved App v3 report from an earlier --write run, or None:
-    research.app_report_id, or before migration 010 the link write() keeps
-    in reform_impacts.model_notes. The UUID is the public link, not the
-    owner."""
+    """The bill's App v3 report from an earlier --write run, or None:
+    research.app_report_id, or before migration 010 the link
+    store_report_link keeps in reform_impacts.model_notes."""
     value = None
     try:
         rows = (
@@ -657,16 +622,43 @@ def load_reform(supabase, reform_id: str) -> dict:
     }
 
 
-def write(supabase, record: dict, scored: dict) -> None:
-    supabase.table("reform_impacts").upsert(record).execute()
-    research = {
-        "app_report_id": scored["app_report_id"],
-        "app_report_url": scored["app_report_url"],
-    }
+def _link_in_notes(supabase, reform_id: str, report_url, notes) -> None:
+    """Keep the report link in reform_impacts.model_notes, or drop it when
+    report_url is None: where the link lives before migration 010."""
+    if notes is None:
+        rows = (
+            supabase.table("reform_impacts")
+            .select("model_notes")
+            .eq("id", reform_id)
+            .execute()
+            .data
+        )
+        notes = rows[0].get("model_notes") if rows else None
+    notes = _notes_dict(notes)
+    if report_url:
+        notes["app_report_url"] = report_url
+    elif "app_report_url" in notes:
+        del notes["app_report_url"]
+    else:
+        return
+    supabase.table("reform_impacts").update({"model_notes": notes}).eq(
+        "id", reform_id
+    ).execute()
+
+
+def store_report_link(
+    supabase, reform_id: str, report_uuid, report_url, notes=None
+) -> None:
+    """Set the bill's report link (research.app_report_id and
+    app_report_url), or clear it when report_uuid is None. Before migration
+    010 the link lives in reform_impacts.model_notes instead. notes is the
+    model_notes just written, when the caller has it; otherwise they are
+    read."""
+    research = {"app_report_id": report_uuid, "app_report_url": report_url}
     try:
-        supabase.table("research").update(research).eq("id", record["id"]).execute()
-    except Exception as e:
-        if not _missing_column(e):
+        supabase.table("research").update(research).eq("id", reform_id).execute()
+    except Exception as error:
+        if not _missing_column(error):
             raise
         if "research" not in _MISSING_WARNED:
             _MISSING_WARNED.add("research")
@@ -675,10 +667,84 @@ def write(supabase, record: dict, scored: dict) -> None:
                 "scripts/sql/010_add_app_v3_bill_fields.sql); the report link is in "
                 "reform_impacts.model_notes only"
             )
-        record["model_notes"]["app_report_url"] = scored["app_report_url"]
-        supabase.table("reform_impacts").update(
-            {"model_notes": record["model_notes"]}
-        ).eq("id", record["id"]).execute()
+        _link_in_notes(supabase, reform_id, report_url, notes)
+        return
+    if report_uuid is None:
+        # A link kept before migration 010 would otherwise be read back as
+        # the bill's report (saved_report_id).
+        _link_in_notes(supabase, reform_id, None, notes)
+
+
+def write(supabase, record: dict, scored: dict) -> None:
+    supabase.table("reform_impacts").upsert(record).execute()
+    store_report_link(
+        supabase,
+        record["id"],
+        scored["app_report_id"],
+        scored["app_report_url"],
+        notes=record["model_notes"],
+    )
+
+
+def delete_unlinked_report(
+    api, supabase, reform_id: str, report_uuid: str, prefix: str = "  "
+) -> None:
+    """Delete a team report just saved for a bill whose link to it may not
+    have been stored. API v1 lists no client's team reports, so one the bill
+    doesn't link to could never be found again.
+
+    A link update can commit and still raise in the client (a connection
+    dropped while the answer is read), so the bill's link is read again
+    first. The team report stays when the bill links to it, or when the link
+    can't be read: a team report no bill links to is only clutter, but a link
+    to a deleted one opens nothing. Nothing here raises, so the caller's own
+    error stays the one reported."""
+    try:
+        linked = saved_report_id(supabase, reform_id)
+    except Exception as error:
+        print(
+            f"{prefix}kept team report {report_uuid}: couldn't read whether the "
+            f"bill links to it ({error})"
+        )
+        return
+    if linked == report_uuid:
+        print(f"{prefix}kept team report {report_uuid}: the bill links to it")
+        return
+    try:
+        deleted = api.delete_team_report(COUNTRY, report_uuid)
+    except Exception as error:
+        print(
+            f"{prefix}couldn't delete team report {report_uuid}, which the bill "
+            f"doesn't link to: {error}"
+        )
+        return
+    if deleted:
+        print(
+            f"{prefix}deleted team report {report_uuid}: the bill's link wasn't stored"
+        )
+    else:
+        print(
+            f"{prefix}team report {report_uuid}, which the bill doesn't link to, "
+            "is already gone"
+        )
+
+
+def delete_report(api, supabase, reform_id: str) -> None:
+    """Delete the bill's team report and clear its link. A link API v1 no
+    longer holds as this client's team report is cleared too."""
+    existing = saved_report_id(supabase, reform_id)
+    if existing is None:
+        print(f"{reform_id} has no report to delete")
+        return
+    deleted = api.delete_team_report(COUNTRY, existing)
+    store_report_link(supabase, reform_id, None, None)
+    if deleted:
+        print(f"{reform_id}: deleted team report {existing} and cleared its link")
+    else:
+        print(
+            f"{reform_id}: API v1 has no team report of this client with ID "
+            f"{existing} (it is gone, or not this client's); cleared the link"
+        )
 
 
 def _amount(value) -> str:
@@ -709,15 +775,38 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--output",
-        help="Write the reform_impacts row (and, with --write, the report link) here",
+        help="Write the reform_impacts row (and, with --write or --save-report, "
+        "the report's ID and link) here",
     )
-    parser.add_argument(
+    report = parser.add_mutually_exclusive_group()
+    report.add_argument(
         "--write",
         action="store_true",
-        help="Save the App v3 report, upsert reform_impacts and set the research "
-        "report link. Without it, nothing is saved in App v3 or Supabase",
+        help="Save or repoint the bill's team report, upsert reform_impacts and "
+        "set the research report link (API v1 production only). Without it, "
+        "nothing is written to Supabase",
+    )
+    report.add_argument(
+        "--save-report",
+        action="store_true",
+        help="Save a new team report and print its ID, writing nothing to "
+        "Supabase; on API v1 production, print its link too",
+    )
+    report.add_argument(
+        "--delete-report",
+        action="store_true",
+        help="Delete the bill's team report and clear its link, scoring nothing "
+        "(API v1 production only; needs --reform-id)",
     )
     args = parser.parse_args(argv)
+    if args.delete_report:
+        if not args.reform_id:
+            parser.error("--delete-report needs --reform-id, a bill stored in Supabase")
+        if args.year or args.multi_year or args.through or args.output:
+            parser.error(
+                "--delete-report scores nothing: drop --year, --multi-year, "
+                "--through and --output"
+            )
     if args.through is not None and not args.multi_year:
         parser.error("--through needs --multi-year; without it only one year is scored")
 
@@ -727,12 +816,21 @@ def main(argv=None) -> int:
             "PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET aren't set; score with compute_impacts.py"
         )
         return 2
+    if (args.write or args.delete_report) and not api.production:
+        parser.error(
+            "--write and --delete-report change the report link App v3 at "
+            "policyengine.org follows, so they need API v1 production; against "
+            "another API, use --save-report"
+        )
 
     supabase = None
     if args.reform_id or args.write:
         from supabase import create_client
 
         supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+    if args.delete_report:
+        delete_report(api, supabase, args.reform_id)
+        return 0
     if args.reform_id:
         reform = load_reform(supabase, args.reform_id)
     else:
@@ -746,28 +844,58 @@ def main(argv=None) -> int:
     except ValueError as e:
         parser.error(str(e))
 
-    # Before any compute, so a missing 014 stops the run early. The owner is
-    # never printed.
-    owner = existing = None
-    if args.write:
-        owner = report_owner(supabase, reform["id"])
-        existing = saved_report_id(supabase, reform["id"])
+    # Before any compute, so a database error stops the run early.
+    existing = saved_report_id(supabase, reform["id"]) if args.write else None
     print(
         f"Scoring {reform['id']} ({reform['state'].upper()}) through the Public API, {years[0]}-{years[-1]}"
     )
     scored = score(api, reform, years)
-    if args.write:
-        scored.update(save_report(api, scored, owner, existing=existing))
-    else:
-        print("  no App v3 report saved: without --write the run only scores")
+    # Before the team report is saved, since it may read current law from
+    # policyengine-us: the team report has no link until write() stores it.
     baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
-    record = record_for(
-        reform, scored, baseline_params, args.multi_year, reform.get("_stored_notes")
-    )
-    revenue = record["budgetary_impact"]["stateRevenueImpact"]
-    report = f"; report {scored['app_report_url']}" if scored["app_report_url"] else ""
-    print(f"  revenue change {_amount(revenue)} ({years[-1]}){report}")
+    # A team report this --write run saved, until the bill links to it.
+    unlinked = None
+    if args.write or args.save_report:
+        scored.update(save_report(api, scored, existing=existing))
+        if args.write and scored["app_report_id"] != existing:
+            unlinked = scored["app_report_id"]
+        if not scored["app_report_url"]:
+            print(
+                "  not API v1 production: App v3 at policyengine.org can't open "
+                "this team report, so it has no link there"
+            )
+    else:
+        print(
+            "  no App v3 report saved: without --write or --save-report the run "
+            "only scores"
+        )
+    try:
+        record = record_for(
+            reform,
+            scored,
+            baseline_params,
+            args.multi_year,
+            reform.get("_stored_notes"),
+        )
+        revenue = record["budgetary_impact"]["stateRevenueImpact"]
+        report = (
+            f"; report {scored['app_report_url']}" if scored["app_report_url"] else ""
+        )
+        print(f"  revenue change {_amount(revenue)} ({years[-1]}){report}")
+        if args.write:
+            write(supabase, record, scored)
+            unlinked = None
+    except BaseException:
+        # Whatever stopped the run (an interrupt included), a team report the
+        # bill doesn't link to could never be found again.
+        if unlinked:
+            delete_unlinked_report(api, supabase, reform["id"], unlinked)
+        raise
+    if args.write:
+        print("  saved to reform_impacts")
 
+    # After the bill's link is stored, so a bad path can't leave a team
+    # report unlinked.
     if args.output:
         Path(args.output).write_text(
             json.dumps(
@@ -781,9 +909,6 @@ def main(argv=None) -> int:
             )
         )
         print(f"  wrote {args.output}")
-    if args.write:
-        write(supabase, record, scored)
-        print("  saved to reform_impacts")
     return 0
 
 
