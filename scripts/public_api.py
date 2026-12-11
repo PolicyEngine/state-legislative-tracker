@@ -751,8 +751,8 @@ class PublicAPI:
 
         A pending or running run is read again every poll_seconds; a failed
         one raises with its error message. A read that gets no usable answer
-        (no response, a 502, 503 or 504, or a body that isn't a JSON object)
-        is retried with backoff (RETRY_WAIT_SECONDS, doubling), up to
+        (no response, a 502, 503 or 504, or a 200 whose body names no run,
+        such as one that isn't JSON) is retried with backoff (RETRY_WAIT_SECONDS, doubling), up to
         max_retries times in a row; any other refusal raises. No wait runs
         past the deadline, timeout_seconds from the first read."""
         import requests
@@ -779,8 +779,13 @@ class PublicAPI:
                 problem = f"a {status} answer that isn't a JSON object"
                 payload = None
             if problem is None and status == 200:
-                item = (payload.get("result") or {}).get("item") or {}
-                run = item.get("run") or {}
+                result = payload.get("result")
+                item = result.get("item") if isinstance(result, dict) else None
+                run = item.get("run") if isinstance(item, dict) else None
+                if not isinstance(run, dict):
+                    # A body that isn't JSON reaches here as {"message": ...}.
+                    problem = "a 200 answer that names no run"
+            if problem is None and status == 200:
                 run_status = run.get("status")
                 if run_status == "succeeded":
                     return item

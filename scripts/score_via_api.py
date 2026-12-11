@@ -225,17 +225,32 @@ def dataset_from_bundle(result: dict) -> dict:
 
 def dataset_from_report(item: dict) -> dict:
     """dataset_from_bundle's dict for an API v2 report read at a succeeded
-    run: the dataset the report names (dataset_name, the catalog's name for
-    it), the data revision the run used (the result's data_version) and the
-    country package version it ran (run.country_package_version). API v2
-    reports neither the dataset's file nor its SHA-256, and no release
-    version apart from the revision."""
+    run: the data revision the run used (the result's data_version; for a
+    state run, the Hugging Face commit of the file it loaded) and the
+    country package version it ran (run.country_package_version).
+
+    When that revision is one compute_impacts.STATE_DATASETS lists, the
+    dataset is named as that source names it (the name and release API v1's
+    economy route gives for the same file), so compute_impacts reruns the
+    bill on the same file, the app labels it as any other score, and the map
+    knows its Congress. Otherwise it keeps the catalog's name (the report's
+    dataset_name) with the revision as its version, as for any dataset the
+    tracker doesn't list. API v2 reports neither the dataset's file nor its
+    SHA-256."""
+    from compute_impacts import STATE_DATASETS
+
     run = item.get("run") or {}
     result = item.get("result") or {}
     revision = result.get("data_version") or None
+    name, version = item.get("dataset_name"), revision
+    for source in STATE_DATASETS.values():
+        if revision and source.get("revision") == revision:
+            name = source["dataset_name"]
+            version = source.get("dataset_version") or revision
+            break
     return {
-        "name": item.get("dataset_name"),
-        "version": revision,
+        "name": name,
+        "version": version,
         "revision": revision,
         "sha256": None,
         "model_version": run.get("country_package_version")
