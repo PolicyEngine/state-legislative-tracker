@@ -364,6 +364,17 @@ def _parameters(*names, missing=()):
     )
 
 
+class ModelParameter:
+    """A policyengine-core Parameter: its name, and its value at a date."""
+
+    def __init__(self, name, value):
+        self.name = name
+        self.value = value
+
+    def __call__(self, period):
+        return self.value
+
+
 class ModelScale:
     """A policyengine-core ParameterScale as compute_impacts walks it: its
     brackets in .brackets, each named scale[N] (its rate scale[N].rate),
@@ -375,8 +386,8 @@ class ModelScale:
         self.brackets = [
             types.SimpleNamespace(
                 name=f"{name}[{index}]",
-                rate=types.SimpleNamespace(name=f"{name}[{index}].rate"),
-                threshold=types.SimpleNamespace(name=f"{name}[{index}].threshold"),
+                rate=ModelParameter(f"{name}[{index}].rate", 0.01 * (index + 1)),
+                threshold=ModelParameter(f"{name}[{index}].threshold", 1_000 * index),
             )
             for index in range(count)
         ]
@@ -390,7 +401,7 @@ def _model_tree():
     main = types.SimpleNamespace(
         single=ModelScale(SINGLE_SCHEDULE, 2),
         joint=ModelScale(JOINT_SCHEDULE, 2),
-        flat_rate=types.SimpleNamespace(name=FLAT_RATE),
+        flat_rate=ModelParameter(FLAT_RATE, 0.0519),
     )
     amt = types.SimpleNamespace(brackets=ModelScale(AMT_SCHEDULE, 2))
     return types.SimpleNamespace(
@@ -1100,6 +1111,32 @@ def test_two_stored_names_for_one_parameter_are_refused(installed_model):
 def test_a_bracket_name_the_model_lacks_is_refused(installed_model):
     with pytest.raises(ValueError, match=r"brackets\[5\]"):
         sv.policy_data({f"{SINGLE_SCHEDULE}.brackets[5].rate": {"2027": 0.01}})
+
+
+def test_a_run_builds_the_model_once(monkeypatch):
+    # Building policyengine-us's parameter tree takes seconds; policy_data
+    # and baseline_values read the same one.
+    built = []
+
+    class CountryTaxBenefitSystem:
+        def __init__(self):
+            built.append(self)
+            self.parameters = _model_tree()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "policyengine_us",
+        types.SimpleNamespace(CountryTaxBenefitSystem=CountryTaxBenefitSystem),
+    )
+    model_parameters = _method(sv, "_model_parameters")
+    model_parameters.cache_clear()
+    try:
+        assert sv.policy_data(BRACKET_REFORM["reform"]) == BRACKET_POLICY_DATA
+        current_law = sv.baseline_values({"reform": BRACKET_REFORM["reform"]})
+        assert current_law[f"{SINGLE_SCHEDULE}.brackets[0].rate"] == {"2027": 0.01}
+        assert len(built) == 1
+    finally:
+        model_parameters.cache_clear()
 
 
 def test_a_bracket_name_needs_policyengine_us_installed(monkeypatch):
