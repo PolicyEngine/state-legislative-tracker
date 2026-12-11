@@ -35,14 +35,20 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   country package version the API runs (routes/metadata_routes.py,
   country.py build_metadata).
 - POST /v2/team-reports?country_id= {"country_id", "legacy_report_id", ...}
-  -> result.item.id, a UUID anyone can open at /{country}/report/{uuid}
-  (/v2/shared-reports). A team report is a user-report association with no
-  user: API v1 holds it for the server client that created it, whose token
-  must carry the team_reports:write permission, so the tracker's credential
-  is the only one it needs. PATCH /v2/team-reports/{uuid}?country_id=
-  {"legacy_report_id", ...} points it at another v1 report and keeps its
-  UUID; DELETE /v2/team-reports/{uuid}?country_id= deletes it (204). Any
-  other client gets 404 for it (fastapi_routes/v2/user_reports/routes.py).
+  or {"country_id", "report_id", "current_run_id", ...} -> result.item.id,
+  a UUID anyone can open at /{country}/report/{uuid} (/v2/shared-reports).
+  A team report is a user-report association with no user: API v1 holds it
+  for the server client that created it, whose token must carry the
+  team_reports:write permission, so the tracker's credential is the only
+  one it needs. It names an API v1 report (legacy_report_id) or an API v2
+  report and the run its page shows (report_id, current_run_id). PATCH
+  /v2/team-reports/{uuid}?country_id= with either kind points it at
+  another report and keeps its UUID, except that API v1 refuses (400) an
+  API v1 report for a team report that names an API v2 report, and an API
+  v2 report for one that names only an API v1 report the move of API v1
+  report outputs hasn't reached; DELETE
+  /v2/team-reports/{uuid}?country_id= deletes it (204). Any other client
+  gets 404 for it (fastapi_routes/v2/user_reports/routes.py).
 - GET /v2/user-reports?country_id=&offset=&limit= -> result.items, a page
   of one owner's user-report associations, with has_more; DELETE
   /v2/user-reports/{uuid}?country_id= deletes one (204). A server names the
@@ -57,6 +63,36 @@ PUBLIC_API_URL, PUBLIC_API_AUTH0_DOMAIN and PUBLIC_API_AUDIENCE (production
 by default; staging is staging-api.policyengine.org with
 policyengine-api-staging.uk.auth0.com). The scripts read .env.local and .env
 too (load_env).
+
+API v2's economy reports, which score_via_api.py's API v2 path uses, are
+API v1's /v2/ routes (same master):
+
+- GET /v2/model-catalog?country_id= -> result: the catalog of the
+  PolicyEngine.py version API v1 runs: policyengine_version, and model.id,
+  the tax-benefit model's UUID (fastapi_routes/v2/metadata/catalog_routes.py).
+- GET /v2/model-catalog/parameters?country_id=&policyengine_version=&name=
+  (the key repeated, at most 100 names) -> result.parameters, each with its
+  catalog UUID (id) and name, and missing_names, the names that version
+  has no parameter for.
+- POST /v2/policies?country_id=&policyengine_version= {"country_id",
+  "tax_benefit_model_id", "parameter_values": [{"parameter_id", "value",
+  "start_date", "end_date"}]} -> result.item.id, the policy's UUID; 201
+  new, 200 when the same content is stored. A policy may not set a model
+  assumption (gov.simulation): that answers 422 with code
+  dynamic_parameters (fastapi_routes/v2/policies/routes.py).
+- POST /v2/reports?country_id= {"kind": "economy", "country_id", "year",
+  "region_code", "baseline", "reform"}, each simulation {"policy_id"}, or
+  {} for current law -> 201, result.item: the report (id) and the run it
+  started or joined (run.id). A 502 naming report_id and run_id means the
+  report was created but couldn't be read back. A server credential with
+  no user is enough (fastapi_routes/v2/reports/routes.py).
+- GET /v2/reports/{id}?country_id=&run_id= -> result.item: the run's status
+  (pending, running, succeeded, or failed with error_message), the
+  versions it runs on (run.country_package_version and
+  run.policyengine_version), the dataset (dataset_name) and, once the run
+  has succeeded, its economy result (result: the fields and nesting of API
+  v1's economy result, without policyengine_bundle;
+  services/v2/stored_reports/economy_results/types.py).
 """
 
 from __future__ import annotations
@@ -66,6 +102,7 @@ import os
 import re
 import time
 import uuid
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
@@ -90,6 +127,8 @@ RETRY_WAIT_SECONDS = 15
 RETRY_MAX_WAIT_SECONDS = 240
 # Gateway answers that say nothing about the run itself.
 RETRY_STATUSES = (502, 503, 504)
+# The most parameter names API v1 reads from its catalog in one request.
+CATALOG_PARAMETER_NAMES_PER_READ = 100
 
 
 class PublicAPIError(RuntimeError):
@@ -148,6 +187,33 @@ def load_env() -> None:
     for name in (".env.local", ".env"):
         if (root / name).exists():
             load_dotenv(root / name)
+
+
+def _resource_id(value, name: str) -> str:
+    """An API v2 record's ID (a policy, report or run) as a canonical UUID,
+    so it can only ever name one path segment."""
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        raise ValueError(f"{name} must be a UUID, not {value!r}") from None
+
+
+def _period_dates(period: str) -> tuple[str, str]:
+    """A "start.end" policy period (policy_data's keys) as the UTC-midnight
+    start and end dates API v2 stores. API v1 reads an API v1 policy's
+    periods the same way when it moves the policy to API v2
+    (services/v2/policies/transformations.py parse_legacy_period), so a
+    bill's policy has the content of its moved one."""
+    parts = str(period).split(".")
+    if len(parts) != 2:
+        raise ValueError(f"the policy period {period!r} must be start.end")
+    try:
+        start, end = (date.fromisoformat(part) for part in parts)
+    except ValueError:
+        raise ValueError(f"the policy period {period!r} isn't two dates") from None
+    if end < start:
+        raise ValueError(f"the policy period {period!r} ends before it starts")
+    return f"{start.isoformat()}T00:00:00Z", f"{end.isoformat()}T00:00:00Z"
 
 
 class PublicAPI:
@@ -508,22 +574,50 @@ class PublicAPI:
             if value
         }
 
+    @staticmethod
+    def _team_report_reference(legacy_report_id, report_id, current_run_id) -> dict:
+        """The report a team report names: an API v1 report (legacy_report_id)
+        or an API v2 report and the run it shows (report_id with
+        current_run_id), never both and never neither. Checked before any
+        request."""
+        if legacy_report_id is not None:
+            if report_id is not None or current_run_id is not None:
+                raise ValueError(
+                    "a team report names an API v1 report or an API v2 report, not both"
+                )
+            return {"legacy_report_id": _int_id(legacy_report_id, "legacy_report_id")}
+        if report_id is None or current_run_id is None:
+            raise ValueError(
+                "a team report names an API v1 report (legacy_report_id) or an "
+                "API v2 report with its run (report_id and current_run_id)"
+            )
+        return {
+            "report_id": _resource_id(report_id, "report_id"),
+            "current_run_id": _resource_id(current_run_id, "current_run_id"),
+        }
+
     def save_team_report(
         self,
         country: str,
-        legacy_report_id: int,
+        legacy_report_id: int | None = None,
         *,
+        report_id: str | None = None,
+        current_run_id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         source_note: str | None = None,
     ) -> str:
-        """Save the v1 report as a team report; returns its UUID, the ID in
-        its link. Only this client (its client ID) can change or delete it
-        later."""
+        """Save a team report naming an API v1 report (legacy_report_id) or
+        an API v2 report and its run (report_id, current_run_id); returns its
+        UUID, the ID in its link. Only this client (its client ID) can change
+        or delete it later."""
+        reference = self._team_report_reference(
+            legacy_report_id, report_id, current_run_id
+        )
         country_id = _country(country)
         body = {
             "country_id": country_id,
-            "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
+            **reference,
             **self._presentation(name, description, source_note),
         }
         payload = self._ok(
@@ -538,19 +632,28 @@ class PublicAPI:
         self,
         country: str,
         report_uuid: str,
-        legacy_report_id: int,
+        legacy_report_id: int | None = None,
         *,
+        report_id: str | None = None,
+        current_run_id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         source_note: str | None = None,
     ) -> str:
-        """Point a team report at another v1 report, keeping its UUID and so
-        its link; returns the UUID. A team report that is gone, or that
-        another client created, answers 404 (PublicAPIError.status)."""
+        """Point a team report at another API v1 report, or at an API v2
+        report and its run, keeping its UUID and so its link; returns the
+        UUID. A team report that is gone, or that another client created,
+        answers 404 (PublicAPIError.status). API v1 answers 400 to an API v1
+        report for a team report that names an API v2 report, and to an API
+        v2 report for one that still names only an API v1 report the move of
+        API v1 report outputs hasn't reached."""
+        reference = self._team_report_reference(
+            legacy_report_id, report_id, current_run_id
+        )
         country_id = _country(country)
         report_uuid = _association_id(report_uuid)
         body = {
-            "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
+            **reference,
             **self._presentation(name, description, source_note),
         }
         payload = self._ok(
@@ -619,3 +722,248 @@ class PublicAPI:
     @staticmethod
     def report_url(country: str, report_uuid: str) -> str:
         return f"{APP_URL}/{_country(country)}/report/{uuid.UUID(report_uuid)}"
+
+    # ---------- API v2 reports ----------
+
+    def model_catalog(self, country: str) -> dict:
+        """The catalog of the PolicyEngine.py version API v1 runs: its
+        policyengine_version, and model, whose id is the tax-benefit
+        model's UUID."""
+        return self._ok(
+            "GET", "/v2/model-catalog", params={"country_id": _country(country)}
+        )["result"]
+
+    def catalog_parameter_ids(
+        self, country: str, policyengine_version: str, names
+    ) -> dict[str, str]:
+        """Each named parameter's UUID in that catalog version, read
+        CATALOG_PARAMETER_NAMES_PER_READ names at a time. Raises ValueError
+        naming any parameter the version lacks."""
+        country_id = _country(country)
+        names = list(dict.fromkeys(names))
+        ids: dict[str, str] = {}
+        for first in range(0, len(names), CATALOG_PARAMETER_NAMES_PER_READ):
+            result = self._ok(
+                "GET",
+                "/v2/model-catalog/parameters",
+                params={
+                    "country_id": country_id,
+                    "policyengine_version": policyengine_version,
+                    "name": names[first : first + CATALOG_PARAMETER_NAMES_PER_READ],
+                },
+            )["result"]
+            ids.update(
+                {
+                    parameter["name"]: str(parameter["id"])
+                    for parameter in result["parameters"]
+                }
+            )
+        missing = [name for name in names if name not in ids]
+        if missing:
+            raise ValueError(
+                f"API v2's catalog (PolicyEngine.py {policyengine_version}) has no "
+                f"parameter {', '.join(missing)}"
+            )
+        return ids
+
+    def create_v2_policy(self, country: str, data: dict) -> str:
+        """Store policy data (policy_data's shape: {parameter: {"start.end":
+        value}}) as an API v2 policy bound to the catalog of the
+        PolicyEngine.py version API v1 runs; returns the policy's UUID. The
+        same content gives the stored policy's UUID."""
+        country_id = _country(country)
+        catalog = self.model_catalog(country)
+        version = catalog["policyengine_version"]
+        parameter_ids = self.catalog_parameter_ids(country, version, sorted(data))
+        values = []
+        for name in sorted(data):
+            for period, value in sorted(data[name].items()):
+                start_date, end_date = _period_dates(period)
+                values.append(
+                    {
+                        "parameter_id": parameter_ids[name],
+                        "value": value,
+                        "start_date": start_date,
+                        "end_date": end_date,
+                    }
+                )
+        payload = self._ok(
+            "POST",
+            "/v2/policies",
+            params={"country_id": country_id, "policyengine_version": version},
+            body={
+                "country_id": country_id,
+                "tax_benefit_model_id": catalog["model"]["id"],
+                "parameter_values": values,
+            },
+        )
+        return _resource_id(payload["result"]["item"]["id"], "the policy's ID")
+
+    def create_economy_report(
+        self,
+        country: str,
+        *,
+        year: int,
+        region: str,
+        reform_policy_id: str,
+        baseline_policy_id: str | None = None,
+    ) -> tuple[str, str]:
+        """Create an API v2 economy report of the reform policy over the
+        baseline policy (None: current law) in one year and region, and
+        start its run, or join that report's run already under way or done
+        on the same versions. Returns (report ID, run ID)."""
+        country_id = _country(country)
+        if not REGION.match(region):
+            raise ValueError(
+                f"region {region!r} is not a US national, state or district region"
+            )
+        baseline = (
+            {}
+            if baseline_policy_id is None
+            else {"policy_id": _resource_id(baseline_policy_id, "baseline_policy_id")}
+        )
+        body = {
+            "kind": "economy",
+            "country_id": country_id,
+            "year": int(year),
+            "region_code": region,
+            "baseline": baseline,
+            "reform": {"policy_id": _resource_id(reform_policy_id, "reform_policy_id")},
+        }
+        status, payload = self._request(
+            "POST", "/v2/reports", params={"country_id": country_id}, body=body
+        )
+        if not isinstance(payload, dict):
+            payload = {"message": payload}
+        if status in (200, 201):
+            item = payload["result"]["item"]
+            return (
+                _resource_id(item["id"], "the report's ID"),
+                _resource_id(item["run"]["id"], "the run's ID"),
+            )
+        if status == 502 and payload.get("report_id") and payload.get("run_id"):
+            # Created, but not read back: the report and run exist.
+            return (
+                _resource_id(payload["report_id"], "the report's ID"),
+                _resource_id(payload["run_id"], "the run's ID"),
+            )
+        raise PublicAPIError(
+            f"POST /v2/reports gave {status}: {payload.get('message')}", status, payload
+        )
+
+    def economy_report(
+        self,
+        country: str,
+        report_id: str,
+        run_id: str,
+        *,
+        poll_seconds: float = 10,
+        timeout_seconds: float = 3600,
+        max_retries: int = 5,
+    ) -> dict:
+        """The API v2 economy report read at its run run_id, once that run
+        has ended: the report's item, with the result.
+
+        A pending or running run is read again every poll_seconds; a failed
+        one raises with its error message. A read that gets no usable answer
+        (no response, a 502, 503 or 504, or a 200 whose body names no run,
+        such as one that isn't JSON) is retried with backoff (RETRY_WAIT_SECONDS, doubling), up to
+        max_retries times in a row; any other refusal raises. No wait runs
+        past the deadline, timeout_seconds from the first read."""
+        import requests
+
+        path = f"/v2/reports/{_resource_id(report_id, 'report_id')}"
+        params = {
+            "country_id": _country(country),
+            "run_id": _resource_id(run_id, "run_id"),
+        }
+        no_response = (
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+            requests.exceptions.ChunkedEncodingError,
+        )
+        deadline = self.clock() + timeout_seconds
+        retries = 0
+        while True:
+            status = payload = problem = None
+            try:
+                status, payload = self._request("GET", path, params=params)
+            except no_response as error:
+                problem = f"no response ({type(error).__name__})"
+            if problem is None and not isinstance(payload, dict):
+                problem = f"a {status} answer that isn't a JSON object"
+                payload = None
+            if problem is None and status == 200:
+                result = payload.get("result")
+                item = result.get("item") if isinstance(result, dict) else None
+                run = item.get("run") if isinstance(item, dict) else None
+                if not isinstance(run, dict):
+                    # A body that isn't JSON reaches here as {"message": ...}.
+                    problem = "a 200 answer that names no run"
+            if problem is None and status == 200:
+                run_status = run.get("status")
+                if run_status == "succeeded":
+                    return item
+                if run_status == "failed":
+                    raise PublicAPIError(
+                        f"the API v2 report's run {params['run_id']} failed: "
+                        f"{run.get('error_message') or 'no reason given'}",
+                        status,
+                        payload,
+                    )
+                if run_status not in ("pending", "running"):
+                    raise PublicAPIError(
+                        f"GET {path} gave a run status of {run_status!r}",
+                        status,
+                        payload,
+                    )
+                retries = 0
+                self._wait(
+                    deadline,
+                    poll_seconds,
+                    f"the API v2 report's run {params['run_id']} was still "
+                    f"{run_status} after {timeout_seconds:.0f}s",
+                )
+                continue
+            if problem is None:
+                message = payload.get("message")
+                if status not in RETRY_STATUSES:
+                    raise PublicAPIError(
+                        f"GET {path} gave {status}: {message}", status, payload
+                    )
+                problem = f"{status}: {message}"
+            retries += 1
+            if retries > max_retries:
+                raise PublicAPIError(
+                    f"the API v2 report read got no usable answer {retries} times "
+                    f"in a row; the last was {problem}",
+                    status,
+                    payload,
+                )
+            self._wait(
+                deadline,
+                min(RETRY_MAX_WAIT_SECONDS, RETRY_WAIT_SECONDS * 2 ** (retries - 1)),
+                f"gave up on the API v2 report's run {params['run_id']} after "
+                f"{timeout_seconds:.0f}s; the last read got {problem}",
+                status,
+                payload,
+            )
+
+    def team_report(self, country: str, report_uuid: str) -> dict | None:
+        """A team report this client created (GET /v2/team-reports/{uuid}):
+        the association, naming an API v1 report (legacy_report_id), an API
+        v2 report (report_id, with current_run_id) or, once API v1's move of
+        saved records has reached it, both. None when API v1 has no team
+        report of this client with that ID (404: it is gone, or another
+        client's); any other refusal raises."""
+        country_id = _country(country)
+        path = f"/v2/team-reports/{_resource_id(report_uuid, 'report_uuid')}"
+        try:
+            payload = self._ok(
+                "GET", path, ok=(200,), params={"country_id": country_id}
+            )
+        except PublicAPIError as error:
+            if error.status == 404:
+                return None
+            raise
+        return payload["result"]["item"]

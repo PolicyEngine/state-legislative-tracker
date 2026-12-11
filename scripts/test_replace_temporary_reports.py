@@ -11,6 +11,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.modules.setdefault("supabase", types.SimpleNamespace(create_client=None))
@@ -25,6 +27,13 @@ OLDER_A = "22222222-2222-4222-8222-222222222222"
 TEMPORARY_B = "33333333-3333-4333-8333-333333333333"
 TEAM_B = "44444444-4444-4444-8444-444444444444"
 NEW_TEAM = "55555555-5555-4555-8555-555555555555"
+
+
+@pytest.fixture(autouse=True)
+def no_report_api_setting(monkeypatch):
+    """--apply is refused while TRACKER_REPORT_API is paused; these tests run
+    whatever the shell sets it to."""
+    monkeypatch.delenv("TRACKER_REPORT_API", raising=False)
 
 
 def _replace_module():

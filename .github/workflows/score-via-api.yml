@@ -1,8 +1,13 @@
-name: Score via API v1
+name: Score via API v1 or API v2
 
 # Started by hand. One of:
 #
-# - score: score a bill through API v1 (scripts/score_via_api.py). With
+# - score: score a bill through API v1 or API v2 (scripts/score_via_api.py).
+#   Production runs score through the API the TRACKER_REPORT_API repository
+#   variable names: unset or v1 for API v1, v2 for API v2, or paused, which
+#   refuses save_report, delete-report and replace-temporary-reports with
+#   apply while API v1 report outputs move to API v2. Staging runs score
+#   through the API the staging_report_api input names. With
 #   save_report on production this is --write: the bill's team report is
 #   saved (or pointed at the new numbers) and reform_impacts and the bill's
 #   report link are written to Supabase. With save_report on staging this is
@@ -73,6 +78,14 @@ on:
         required: false
         default: false
         type: boolean
+      staging_report_api:
+        description: 'staging score runs: score through API v1 or API v2 (production runs use the TRACKER_REPORT_API repository variable)'
+        required: false
+        default: v1
+        type: choice
+        options:
+          - v1
+          - v2
 
 # One run at a time, so a score run and replace-temporary-reports never both
 # save a team report for the same bill. GitHub keeps one waiting run: a run
@@ -108,9 +121,13 @@ jobs:
           THROUGH: ${{ inputs.through }}
           SAVE_REPORT: ${{ inputs.save_report }}
           APPLY: ${{ inputs.apply }}
+          STAGING_REPORT_API: ${{ inputs.staging_report_api }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
+          if [ "$API_ENVIRONMENT" != staging ] && [ "$STAGING_REPORT_API" != v1 ]; then
+            fail "staging_report_api is for staging runs: production runs score through the API the TRACKER_REPORT_API repository variable names"
+          fi
           if [ "$API_ENVIRONMENT" = staging ] && [ "$ACTION" != score ]; then
             fail "$ACTION runs against API v1 production only"
           fi
@@ -143,7 +160,9 @@ jobs:
         run: |
           pip install requests supabase python-dotenv
           # Scoring reads current law from policyengine-us for a bill with
-          # no stored baseline_params (score_via_api.baseline_values).
+          # no stored baseline_params (score_via_api.baseline_values), and
+          # the model's name for each bracket a bill changes
+          # (score_via_api.model_parameter_name).
           if [ "$ACTION" = score ]; then
             pip install numpy pyyaml policyengine-us
           fi
@@ -157,6 +176,9 @@ jobs:
           PUBLIC_API_AUDIENCE: ${{ inputs.api_environment == 'staging' && 'https://staging-api.policyengine.org/' || '' }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          # Production: the repository variable (unset means API v1). Staging:
+          # the staging_report_api input.
+          TRACKER_REPORT_API: ${{ inputs.api_environment == 'staging' && inputs.staging_report_api || vars.TRACKER_REPORT_API }}
           ACTION: ${{ inputs.action }}
           API_ENVIRONMENT: ${{ inputs.api_environment }}
           REFORM_ID: ${{ inputs.reform_id }}

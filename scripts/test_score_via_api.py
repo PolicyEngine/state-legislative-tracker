@@ -28,9 +28,12 @@ READINESS = Path(__file__).parent / "test_data" / "readiness"
 
 @pytest.fixture(autouse=True)
 def no_env_files(monkeypatch):
-    """main() reads .env.local and .env; the tests use only what they set."""
+    """main() reads .env.local and .env; the tests use only what they set.
+    These tests score through API v1, whatever TRACKER_REPORT_API the shell
+    sets."""
     monkeypatch.setattr(sv, "load_env", lambda: None)
     monkeypatch.setattr(ce, "load_env", lambda: None)
+    monkeypatch.delenv("TRACKER_REPORT_API", raising=False)
 
 # A Georgia economy result in the shape the Public API returns: the API
 # repo's own US fixture (tests/fixtures/economy_results.py), with Georgia
@@ -827,6 +830,14 @@ class FakeAPI:
         if name.startswith("__"):
             raise AttributeError(name)
         raise AssertionError(f"unexpected API call: {name}")
+
+    def team_report(self, country, report_uuid):
+        # An API v1 --write reads the bill's team report first (D8 · 8): here
+        # it names an API v1 report only, unless it is gone. Not recorded in
+        # calls, which these tests compare whole.
+        if self.gone:
+            return None
+        return {"id": report_uuid, "report_id": None, "legacy_report_id": 600}
 
     def create_policy(self, country, data, label):
         self.calls.append(("policy", label))

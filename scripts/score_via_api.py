@@ -4,8 +4,28 @@
 The numbers are then App v3's numbers: the same dataset (the ACS local-area
 release for a state) and model version, from the same cache. A --write run
 also saves an App v3 report anyone can open, as a team report, and the bill's
-review PR links it. A run without --write or --save-report scores only: it
-saves no report, so it leaves nothing behind in App v3.
+review PR links it. A run without --write or --save-report saves no team
+report, so App v3 lists nothing new: through API v1 it saves no report at
+all; through API v2, scoring itself creates an API v2 economy report for
+each year, which no team report names.
+
+It scores through API v1 or API v2, as the TRACKER_REPORT_API setting says
+(--report-api overrides it for one run, but can't lift paused for a run that
+saves or writes):
+
+- unset or v1: API v1. An API v1 policy, then API v1's economy route for
+  each year; --write and --save-report then save an API v1 report holding
+  the latest year's result, which the team report names (legacy_report_id).
+- v2: API v2. An API v2 policy (POST /v2/policies, each parameter named by
+  its model-catalog ID), then an API v2 economy report for each year (POST
+  /v2/reports), read until its run ends. --write and --save-report point
+  the team report at the latest year's API v2 report and its run
+  (report_id, current_run_id). reform_impacts.policy_id is null, since the
+  column holds API v1 policy numbers; model_notes keeps the API v2 policy,
+  report and run IDs.
+- paused: --write, --save-report and --delete-report are refused, while API
+  v1 report outputs move to API v2; a run that only scores scores through
+  API v1.
 
 The result is written in the shapes scripts/compute_impacts.py writes
 (scripts/db_schema.py), so the tracker and App v3 read it unchanged. Two
@@ -16,7 +36,9 @@ differences, because the API reports them differently:
   stay null, since the API result has no district household counts or
   poverty;
 - policyengine_us_version and the dataset come from the result's
-  policyengine_bundle, the versions the API ran.
+  policyengine_bundle, the versions the API ran (through API v2: the run's
+  country package version and data revision, named as
+  compute_impacts.STATE_DATASETS names that revision; dataset_from_report).
 
 Usage:
     python scripts/score_via_api.py --reform-id ga-hb12-2027 --output /tmp/ga-hb12.json
@@ -25,6 +47,7 @@ Usage:
     python scripts/score_via_api.py --reform-id ok-sb2156 --year 2026 --multi-year --through 2028 --write
     python scripts/score_via_api.py --reform-json /tmp/reform-config.json --save-report
     python scripts/score_via_api.py --reform-id ga-hb12-2027 --delete-report
+    python scripts/score_via_api.py --reform-id ga-hb12-2027 --report-api v2 --output /tmp/ga-hb12.json
 
 --through needs --multi-year and a year no earlier than --year (or the
 reform's first year). The saved report shows the latest year scored, the
@@ -54,11 +77,17 @@ for --write, --save-report and --delete-report. --reform-id, --write and --delet
 also need SUPABASE_URL and SUPABASE_KEY. They can be set in .env.local or
 .env. A reform that names a built-in policyengine-us reform (_use_reform)
 has no Public API form and is refused: score it with compute_impacts.py.
+Scoring through API v2 also needs numpy, pyyaml and python-dotenv, since it
+reads compute_impacts.py's list of state datasets. A reform that names a
+bracket (a "brackets[N]" step) needs policyengine-us installed, through
+either API, to read the bracket's name in the model (model_parameter_name),
+and compute_impacts.py's own needs (numpy, pyyaml, python-dotenv).
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -75,6 +104,10 @@ COUNTRY = "us"
 SOURCE_NOTE = "Scored by the state legislative tracker through the Public API"
 # Which Congress's districts a dataset assigns households to, for the map.
 DISTRICT_CONGRESS = {"microcosm-us-2024-local": 119, "policyengine-us-data": 119}
+# API v2 names a dataset by the model catalog's name for its file; API v1's
+# economy route and compute_impacts.STATE_DATASETS name it by its release
+# family. Each catalog name the tracker knows, by its family.
+CATALOG_DATASET_FAMILIES = {"populace_us_2024_acs_local": "microcosm-us-2024-local"}
 INTRA_LABELS = {
     "Gain more than 5%": "gainMore5Pct",
     "Gain less than 5%": "gainLess5Pct",
@@ -83,6 +116,9 @@ INTRA_LABELS = {
     "Lose more than 5%": "loseMore5Pct",
 }
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A step into a scale's list of brackets, as compute_impacts walks a
+# stored name (schedule.brackets[0].rate).
+_BRACKET_STEP = re.compile(r"(?:^|\.)brackets\[\d+\]")
 _RELEASE_PATH = re.compile(r"releases/([^/@]+)/([^/@]+)/")
 
 
@@ -100,22 +136,72 @@ def _period_key(period: str) -> str:
     return f"{start}.2100-12-31"
 
 
+@functools.cache
+def _model_parameters():
+    """The installed policyengine-us's parameter tree, built once; None when
+    policyengine-us isn't installed."""
+    try:
+        from policyengine_us import CountryTaxBenefitSystem
+    except ImportError:
+        return None
+    return CountryTaxBenefitSystem().parameters
+
+
+def model_parameter_name(path: str) -> str:
+    """The model's own name for a stored parameter name, the name API v2's
+    model catalog and API v1's policy check take.
+
+    Stored reforms name a parameter as compute_impacts walks it, where
+    "brackets[N]" can step into a scale's list of brackets:
+    gov.states.ga.tax.income.main.single.brackets[0].rate is the model's
+    gov.states.ga.tax.income.main.single[0].rate. But a scale may itself be
+    called brackets (gov.irs.income.amt.brackets), whose first rate the
+    model names gov.irs.income.amt.brackets[0].rate, so the text can't say
+    which a name means. The installed policyengine-us resolves it, walking
+    the name as compute_impacts does; a name with no such step is the
+    model's already. Raises ValueError when policyengine-us isn't installed
+    or has no such parameter."""
+    if not _BRACKET_STEP.search(path):
+        return path
+    parameters = _model_parameters()
+    if parameters is None:
+        raise ValueError(
+            f"{path} names a bracket; install policyengine-us so its name in "
+            "the model can be read"
+        )
+    from compute_impacts import _resolve_parameter
+
+    try:
+        return _resolve_parameter(parameters, path).name
+    except (AttributeError, IndexError, KeyError, TypeError):
+        raise ValueError(f"policyengine-us has no parameter {path}") from None
+
+
 def policy_data(reform_params: dict) -> dict:
-    """reform_params as the Public API's policy data: internal keys out,
-    every period a full start.stop key."""
+    """reform_params as API v1's and API v2's policy data: internal keys
+    out, each parameter under the model's own name (model_parameter_name),
+    and every period a full start.stop key. _skip_params matches the stored
+    names. Two stored names for one parameter are refused, since
+    compute_impacts applies both and one would replace the other here."""
     if reform_params.get("_use_reform"):
         raise ValueError(
             f"the reform uses the built-in reform {reform_params['_use_reform']!r}, which "
             "the Public API can't take as policy data; score it with compute_impacts.py"
         )
     skip = tuple(reform_params.get("_skip_params") or ())
-    data = {}
+    data, stored_names = {}, {}
     for path, values in reform_params.items():
         if path.startswith("_") or (skip and path.startswith(skip)):
             continue
+        name = model_parameter_name(path)
+        if name in stored_names:
+            raise ValueError(
+                f"{stored_names[name]} and {path} both name the parameter {name}"
+            )
+        stored_names[name] = path
         if not isinstance(values, dict):
             values = {"2026-01-01.2100-12-31": values}
-        data[path] = {_period_key(k): v for k, v in values.items()}
+        data[name] = {_period_key(k): v for k, v in values.items()}
     if not data:
         raise ValueError("the reform sets no parameters")
     return data
@@ -238,14 +324,63 @@ def dataset_from_bundle(result: dict) -> dict:
     }
 
 
-def map_result(result: dict, state: str) -> dict:
+def dataset_from_report(item: dict) -> dict:
+    """dataset_from_bundle's dict for an API v2 report read at a succeeded
+    run: the data revision the run used (the result's data_version; for a
+    state run, the Hugging Face commit of the file it loaded) and the
+    country package version it ran (run.country_package_version).
+
+    The dataset is named as API v1's economy route names the same file, so
+    compute_impacts, the app's dataset label and the map read an API v2
+    score as they read an API v1 one:
+
+    - a revision compute_impacts.STATE_DATASETS lists gets that source's
+      name and release, so compute_impacts reruns the bill on that file;
+    - any other revision of a file whose catalog name (the report's
+      dataset_name) is in CATALOG_DATASET_FAMILIES gets that release
+      family's name, with the revision as its version: compute_impacts then
+      stops on it ("Add that build back"), as it does for an API v1 score of
+      a build it doesn't list, rather than rerun it on the 2026 files;
+    - any other file keeps the catalog's name.
+
+    API v2 reports neither the dataset's file nor its SHA-256, nor its
+    release's name."""
+    from compute_impacts import STATE_DATASETS
+
+    run = item.get("run") or {}
+    result = item.get("result") or {}
+    revision = result.get("data_version") or None
+    catalog_name = item.get("dataset_name")
+    name = CATALOG_DATASET_FAMILIES.get(catalog_name, catalog_name)
+    version = revision
+    for source in STATE_DATASETS.values():
+        if revision and source.get("revision") == revision:
+            name = source["dataset_name"]
+            version = source.get("dataset_version") or revision
+            break
+    return {
+        "name": name,
+        "version": version,
+        "revision": revision,
+        "sha256": None,
+        "model_version": run.get("country_package_version")
+        or result.get("model_version"),
+        "uri": None,
+    }
+
+
+def map_result(result: dict, state: str, dataset: dict | None = None) -> dict:
     """An API economy result as compute_impacts' impacts dict.
 
     For a state, stateRevenueImpact is the API's state_tax_revenue_impact:
     the change in the state tax total the API counts for each household.
     compute_impacts sums the change in state_income_tax over tax units, so
     the two measures are close but not the same variable, and a bill scored
-    both ways need not match to the dollar."""
+    both ways need not match to the dollar.
+
+    dataset tags the district results (dataset_from_report for an API v2
+    result); by default it is read from the policyengine_bundle API v1 adds
+    to its results."""
     budget = result.get("budget") or {}
     revenue = budget.get(
         "tax_revenue_impact" if state == "us" else "state_tax_revenue_impact"
@@ -266,7 +401,8 @@ def map_result(result: dict, state: str) -> dict:
         "winnersLosers": winners_losers(result.get("intra_decile")),
         "decileImpact": decile_impact(result.get("decile")),
     }
-    dataset = dataset_from_bundle(result)
+    if dataset is None:
+        dataset = dataset_from_bundle(result)
     districts = district_impacts(result, state) if state != "us" else None
     if districts:
         impacts["districtImpacts"] = districts
@@ -309,25 +445,34 @@ def analysis_years(year: int, through: int | None, multi_year: bool) -> list[int
     return list(range(year, through + 1))
 
 
-def score(api, reform: dict, years: list[int], *, log=print) -> dict:
-    """Run the reform for each year. Nothing is saved in App v3 here:
-    save_report does that, on --write and --save-report runs only.
+def score(
+    api, reform: dict, years: list[int], *, report_api: str = "v1", log=print
+) -> dict:
+    """Run the reform for each year, through API v1 (report_api "v1", the
+    default) or API v2 ("v2": score_through_api_v2). Nothing is saved in
+    App v3 here: save_report does that, on --write and --save-report runs only.
 
     reform: {"id", "state", "label", "reform", "baseline"?} (publish-reform's
     config shape). The dataset is the latest year's, as the record's root
     fields are."""
+    if report_api == "v2":
+        return score_through_api_v2(api, reform, years, log=log)
+    if report_api != "v1":
+        raise ValueError(f"report_api must be v1 or v2, not {report_api!r}")
     years = sorted(set(years))
     if not years:
         raise ValueError("no years to score")
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
-    policy_id = api.create_policy(COUNTRY, policy_data(reform["reform"]), label)
+    # Both policies' data first, so a name the model lacks stops the run
+    # before either policy is made.
+    reform_data = policy_data(reform["reform"])
+    baseline_data = policy_data(reform["baseline"]) if reform.get("baseline") else None
+    policy_id = api.create_policy(COUNTRY, reform_data, label)
     baseline_id = 0
-    if reform.get("baseline"):
-        baseline_id = api.create_policy(
-            COUNTRY, policy_data(reform["baseline"]), f"{label} (baseline)"
-        )
+    if baseline_data is not None:
+        baseline_id = api.create_policy(COUNTRY, baseline_data, f"{label} (baseline)")
     log(
         f"  policy {policy_id} over {'current law' if baseline_id == 0 else f'policy {baseline_id}'}, {region}"
     )
@@ -356,12 +501,15 @@ def score(api, reform: dict, years: list[int], *, log=print) -> dict:
 
 
 def save_report(api, scored: dict, *, existing: str | None = None, log=print) -> dict:
-    """Save the App v3 report: two simulations, a report holding the latest
-    year's result (the year record_for puts at the root), and the team report
-    readers open, which API v1 holds for this server client. Returns
-    {report_id, app_report_id, app_report_url}; app_report_url is None on any
-    API but API v1 production, whose reports alone App v3 at policyengine.org
-    opens.
+    """Save the App v3 report: the team report readers open, which API v1
+    holds for this server client, naming the latest year's report (the year
+    record_for puts at the root). Through API v1 that report is made here,
+    from two simulations and the year's result. Through API v2 scoring made
+    it already, so the team report names it and the run it shows
+    (scored["report_id"], scored["run_id"]). Returns {report_id,
+    app_report_id, app_report_url}; app_report_url is None unless the client
+    talks to the production API (api.production), whose reports alone App v3
+    at policyengine.org opens.
 
     existing is the bill's team report from an earlier --write run
     (saved_report_id). It is pointed at the new report, keeping its UUID and
@@ -369,23 +517,30 @@ def save_report(api, scored: dict, *, existing: str | None = None, log=print) ->
     report of this client with that ID (404: it is gone, another client
     created it, or it is a user-report association saved before team
     reports), a new team report is saved and the old one is left as it is.
-    Any other refusal stops the run."""
+    Any other refusal stops the run (an API v2 report named on a team report
+    the move of API v1 report outputs hasn't reached gets 400)."""
     year = scored["years"][-1]
-    region = scored["region"]
-    # The economy route reads policy 0 as current law; a simulation needs the
-    # stored current-law policy itself.
-    baseline_sim = api.create_simulation(
-        COUNTRY, region, scored["baseline_policy_id"] or current_law_id()
-    )
-    reform_sim = api.create_simulation(COUNTRY, region, scored["policy_id"])
-    report_id = api.create_report(COUNTRY, baseline_sim, reform_sim, year)
-    api.complete_report(COUNTRY, report_id, scored["results"][year])
     fields = {"name": scored["label"], "source_note": SOURCE_NOTE}
+    if scored.get("report_api") == "v2":
+        report_id = scored["report_id"]
+        legacy_report = ()
+        fields.update(report_id=report_id, current_run_id=scored["run_id"])
+    else:
+        region = scored["region"]
+        # The economy route reads policy 0 as current law; a simulation needs
+        # the stored current-law policy itself.
+        baseline_sim = api.create_simulation(
+            COUNTRY, region, scored["baseline_policy_id"] or current_law_id()
+        )
+        reform_sim = api.create_simulation(COUNTRY, region, scored["policy_id"])
+        report_id = api.create_report(COUNTRY, baseline_sim, reform_sim, year)
+        api.complete_report(COUNTRY, report_id, scored["results"][year])
+        legacy_report = (report_id,)  # the team report's legacy_report_id
     report_uuid = None
     if existing:
         try:
             report_uuid = api.repoint_team_report(
-                COUNTRY, existing, report_id, **fields
+                COUNTRY, existing, *legacy_report, **fields
             )
             log(
                 f"  pointed the bill's team report {report_uuid} at report "
@@ -399,7 +554,7 @@ def save_report(api, scored: dict, *, existing: str | None = None, log=print) ->
                 "(404); saving a new team report and leaving that one as it is"
             )
     if report_uuid is None:
-        report_uuid = api.save_team_report(COUNTRY, report_id, **fields)
+        report_uuid = api.save_team_report(COUNTRY, *legacy_report, **fields)
         log(f"  saved team report {report_uuid} for report {report_id} ({year})")
     return {
         "report_id": report_id,
@@ -423,14 +578,14 @@ def baseline_values(reform: dict) -> dict | None:
     policyengine-us (None when it isn't installed)."""
     if reform.get("baseline"):
         return {k: v for k, v in reform["baseline"].items() if k in reform["reform"]}
-    try:
-        from policyengine_us import CountryTaxBenefitSystem
-
-        from compute_impacts import _period_start, _plain, _resolve_parameter
-    except Exception:
+    # The tree policy_data reads bracket names from, built once. One that
+    # fails to build stops the run; only a missing policyengine-us is passed.
+    params = _model_parameters()
+    if params is None:
         print("  Warning: policyengine-us isn't installed; baseline_params left empty")
         return None
-    params = CountryTaxBenefitSystem().parameters
+    from compute_impacts import _period_start, _plain, _resolve_parameter
+
     values = {}
     for path, periods in reform["reform"].items():
         if path.startswith("_"):
@@ -446,6 +601,98 @@ def baseline_values(reform: dict) -> dict | None:
         except Exception:
             continue
     return values
+
+
+# ============== API v2 ==============
+
+# The setting that chooses the API a run scores and saves bills' reports
+# through: unset or "v1" for API v1, "v2" for API v2, or "paused", which
+# refuses every run that saves or changes a team report or writes to
+# Supabase (a run that only scores still scores, through API v1).
+# --report-api overrides it for one run, except that it can't lift paused
+# for a run that saves or writes.
+REPORT_API_VARIABLE = "TRACKER_REPORT_API"
+REPORT_APIS = ("v1", "v2", "paused")
+
+
+def report_api_setting(value: str | None) -> str:
+    """A TRACKER_REPORT_API value as v1, v2 or paused; unset or empty is v1.
+    Any other value is refused (ValueError), so a mistyped setting can't
+    fall back to API v1 unnoticed."""
+    if not value:
+        return "v1"
+    if value not in REPORT_APIS:
+        raise ValueError(
+            f"{REPORT_API_VARIABLE} must be v1, v2 or paused (unset means v1), "
+            f"not {value!r}"
+        )
+    return value
+
+
+def score_through_api_v2(api, reform: dict, years: list[int], *, log=print) -> dict:
+    """score() through API v2: an API v2 policy for the reform (and one for
+    its baseline policy, if it has one; otherwise current law), then an API
+    v2 economy report for each year, read once its run has ended. A failed
+    run stops the run (PublicAPIError) before anything is saved.
+
+    The reports exist once scored, so report_id and run_id are already the
+    latest year's (the year record_for puts at the root), which the bill's
+    team report names; reports_by_year has every year's."""
+    years = sorted(set(years))
+    if not years:
+        raise ValueError("no years to score")
+    state = reform["state"].lower()
+    region = "us" if state == "us" else f"state/{state}"
+    label = reform.get("label") or reform["id"]
+    # Both policies' data first, so a name the model lacks stops the run
+    # before either policy is made.
+    reform_data = policy_data(reform["reform"])
+    baseline_data = policy_data(reform["baseline"]) if reform.get("baseline") else None
+    policy_id = api.create_v2_policy(COUNTRY, reform_data)
+    baseline_id = None
+    if baseline_data is not None:
+        baseline_id = api.create_v2_policy(COUNTRY, baseline_data)
+    over = "current law" if baseline_id is None else f"policy {baseline_id}"
+    log(f"  API v2 policy {policy_id} over {over}, {region}")
+
+    by_year, results, datasets, reports = {}, {}, {}, {}
+    for year in years:
+        report_id, run_id = api.create_economy_report(
+            COUNTRY,
+            year=year,
+            region=region,
+            reform_policy_id=policy_id,
+            baseline_policy_id=baseline_id,
+        )
+        log(f"  economy report {report_id} ({year}), run {run_id}...")
+        item = api.economy_report(COUNTRY, report_id, run_id)
+        if not item.get("result"):
+            raise PublicAPIError(
+                f"the API v2 report {report_id}'s run {run_id} succeeded with no result"
+            )
+        results[year] = item["result"]
+        datasets[year] = dataset_from_report(item)
+        by_year[year] = map_result(results[year], state, datasets[year])
+        reports[year] = {"report_id": report_id, "run_id": run_id}
+    latest = reports[years[-1]]
+    return {
+        "report_api": "v2",
+        "policy_id": policy_id,
+        "baseline_policy_id": baseline_id,
+        "region": region,
+        "label": label,
+        "report_id": latest["report_id"],
+        "run_id": latest["run_id"],
+        "reports_by_year": reports,
+        # Set by save_report on a --write or --save-report run.
+        "app_report_id": None,
+        "app_report_url": None,
+        "dataset": datasets[years[-1]],
+        "datasets_by_year": datasets,
+        "impacts_by_year": by_year,
+        "results": results,
+        "years": years,
+    }
 
 
 def _notes_dict(notes) -> dict:
@@ -472,7 +719,12 @@ def record_for(
     with its own dataset and district tags, and the other years and notes
     already stored are kept. Without it, model_notes is replaced, as
     compute_impacts' single-year write replaces it, so no impacts_by_year
-    from an earlier run is left beside the new numbers."""
+    from an earlier run is left beside the new numbers.
+
+    An API v2 score (score_through_api_v2) keeps its policy UUIDs, report
+    and run in model_notes, and leaves the policy_id column empty: that
+    column holds API v1 policy numbers (an integer)."""
+    api_v2 = scored.get("report_api") == "v2"
     latest = scored["years"][-1]
     root = scored["impacts_by_year"][latest]
     dataset = scored["dataset"]
@@ -510,7 +762,7 @@ def record_for(
     notes.update(
         {
             "analysis_year": latest,
-            "scored_via": "public_api",
+            "scored_via": "api_v2" if api_v2 else "public_api",
             "policy_id": scored["policy_id"],
             "baseline_policy_id": scored["baseline_policy_id"],
             "report_id": scored.get("report_id"),
@@ -519,11 +771,15 @@ def record_for(
             **district_congress_notes(root),
         }
     )
+    if api_v2:
+        notes["run_id"] = scored.get("run_id")
+    else:
+        notes.pop("run_id", None)
     return {
         "id": reform["id"],
         "computed": True,
         "computed_at": root["computedAt"],
-        "policy_id": scored["policy_id"],
+        "policy_id": None if api_v2 else scored["policy_id"],
         "budgetary_impact": root["budgetaryImpact"],
         "poverty_impact": root["povertyImpact"],
         "child_poverty_impact": root["childPovertyImpact"],
@@ -798,7 +1054,34 @@ def main(argv=None) -> int:
         help="Delete the bill's team report and clear its link, scoring nothing "
         "(API v1 production only; needs --reform-id)",
     )
+    parser.add_argument(
+        "--report-api",
+        choices=REPORT_APIS,
+        help=f"Score through API v1 or API v2, or pause saving (default: the "
+        f"{REPORT_API_VARIABLE} setting, else v1). Paused refuses --write, "
+        "--save-report and --delete-report and scores through API v1; a paused "
+        "setting holds those runs whatever this option says",
+    )
     args = parser.parse_args(argv)
+    try:
+        setting = report_api_setting(os.environ.get(REPORT_API_VARIABLE))
+    except ValueError as error:
+        parser.error(str(error))
+    report_api = args.report_api or setting
+    # A paused setting holds every run that saves or writes: --report-api
+    # can't lift it, only choose the API of a run that only scores.
+    if "paused" in (setting, report_api) and (
+        args.write or args.save_report or args.delete_report
+    ):
+        source = "" if setting == "paused" else " (--report-api paused)"
+        parser.error(
+            f"{REPORT_API_VARIABLE} is paused{source}: bills' team reports and "
+            "reform_impacts rows are not changed while API v1 report outputs "
+            "move to API v2, whatever --report-api says; run without --write, "
+            "--save-report and --delete-report to score only"
+        )
+    # Paused scores through API v1, saving nothing (refused above).
+    scoring_api = "v2" if report_api == "v2" else "v1"
     if args.delete_report:
         if not args.reform_id:
             parser.error("--delete-report needs --reform-id, a bill stored in Supabase")
@@ -846,10 +1129,23 @@ def main(argv=None) -> int:
 
     # Before any compute, so a database error stops the run early.
     existing = saved_report_id(supabase, reform["id"]) if args.write else None
+    if existing and scoring_api == "v1":
+        # API v1 refuses (400) to point a team report that names an API v2
+        # report (one an API v2 --write saved, or one API v1's move of saved
+        # records reached) back at an API v1 report. Stop before scoring, so
+        # no API v1 report is left behind.
+        linked = api.team_report(COUNTRY, existing)
+        if linked and linked.get("report_id"):
+            parser.error(
+                f"{reform['id']}'s team report {existing} names an API v2 report, "
+                "and API v1 won't point it back at an API v1 report: score it "
+                f"through API v2 ({REPORT_API_VARIABLE}=v2 or --report-api v2)"
+            )
     print(
-        f"Scoring {reform['id']} ({reform['state'].upper()}) through the Public API, {years[0]}-{years[-1]}"
+        f"Scoring {reform['id']} ({reform['state'].upper()}) through API "
+        f"{scoring_api}, {years[0]}-{years[-1]}"
     )
-    scored = score(api, reform, years)
+    scored = score(api, reform, years, report_api=scoring_api)
     # Before the team report is saved, since it may read current law from
     # policyengine-us: the team report has no link until write() stores it.
     baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
