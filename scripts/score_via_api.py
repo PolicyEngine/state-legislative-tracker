@@ -4,8 +4,10 @@
 The numbers are then App v3's numbers: the same dataset (the ACS local-area
 release for a state) and model version, from the same cache. A --write run
 also saves an App v3 report anyone can open, as a team report, and the bill's
-review PR links it. A run without --write or --save-report scores only: it
-saves no report, so it leaves nothing behind in App v3.
+review PR links it. A run without --write or --save-report saves no team
+report, so App v3 lists nothing new: through API v1 it saves no report at
+all; through API v2, scoring itself creates an API v2 economy report for
+each year, which no team report names.
 
 It scores through API v1 or API v2, as the TRACKER_REPORT_API setting says
 (--report-api overrides it for one run, but can't lift paused for a run that
@@ -110,6 +112,9 @@ INTRA_LABELS = {
     "Lose more than 5%": "loseMore5Pct",
 }
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A bracket as stored reforms name it, the way compute_impacts walks it
+# (schedule.brackets[0].rate); the models name it schedule[0].rate.
+_STORED_BRACKET = re.compile(r"\.brackets\[(\d+)\]")
 _RELEASE_PATH = re.compile(r"releases/([^/@]+)/([^/@]+)/")
 
 
@@ -128,8 +133,11 @@ def _period_key(period: str) -> str:
 
 
 def policy_data(reform_params: dict) -> dict:
-    """reform_params as the Public API's policy data: internal keys out,
-    every period a full start.stop key."""
+    """reform_params as API v1's and API v2's policy data: internal keys
+    out, each bracket named as the models name it (schedule.brackets[0].rate
+    becomes schedule[0].rate, as the site's buildApiPolicy does; API v2's
+    model catalog and API v1's policy check know only that name), and every
+    period a full start.stop key. _skip_params matches the stored names."""
     if reform_params.get("_use_reform"):
         raise ValueError(
             f"the reform uses the built-in reform {reform_params['_use_reform']!r}, which "
@@ -142,7 +150,9 @@ def policy_data(reform_params: dict) -> dict:
             continue
         if not isinstance(values, dict):
             values = {"2026-01-01.2100-12-31": values}
-        data[path] = {_period_key(k): v for k, v in values.items()}
+        data[_STORED_BRACKET.sub(r"[\1]", path)] = {
+            _period_key(k): v for k, v in values.items()
+        }
     if not data:
         raise ValueError("the reform sets no parameters")
     return data
