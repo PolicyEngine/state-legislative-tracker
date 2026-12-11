@@ -693,6 +693,31 @@ def test_team_reports_name_an_api_v2_report_and_its_run():
     assert changed["json"] == {"report_id": REPORT_2028, "current_run_id": RUN_2028}
 
 
+def test_a_team_report_is_read_by_its_id():
+    path = f"/v2/team-reports/{EXISTING_UUID}"
+    item = {"id": EXISTING_UUID, "report_id": REPORT_2027, "legacy_report_id": 601}
+    session = FakeSession({("GET", path): [ok({"item": item})]})
+    api, _ = api_with(session)
+    team_report = _method(api, "team_report")
+    assert team_report("us", EXISTING_UUID) == item
+    (read,) = session.made("GET", path)
+    assert read["params"] == {"country_id": "us"}
+
+    # Gone, or another client's: None, as API v1 answers 404 for both.
+    gone = FakeSession({("GET", path): [Response(404, {"message": "not found"})]})
+    api, _ = api_with(gone)
+    assert api.team_report("us", EXISTING_UUID) is None
+
+    broken = FakeSession({("GET", path): [Response(500, {"message": "broken"})]})
+    api, _ = api_with(broken)
+    with pytest.raises(pa.PublicAPIError) as refused:
+        api.team_report("us", EXISTING_UUID)
+    assert refused.value.status == 500
+
+    with pytest.raises(ValueError):
+        api.team_report("us", "x/../y")
+
+
 @pytest.mark.parametrize(
     "reference",
     [
@@ -720,11 +745,14 @@ class FakeAPI:
     """API v1 and API v2 as score_via_api calls them, by method. Any other
     call fails the test, as an unexpected path does in FakeSession."""
 
-    def __init__(self, failed_year=None, repoint_error=None, production=True):
+    def __init__(
+        self, failed_year=None, repoint_error=None, production=True, linked=None
+    ):
         self.calls = []
         self.failed_year = failed_year
         self.repoint_error = repoint_error
         self.production = production
+        self.linked = linked  # what the bill's team report names; None: gone
         self.v2_policies = iter([POLICY_UUID, BASELINE_POLICY_UUID])
         self.v2_reports = {2027: (REPORT_2027, RUN_2027), 2028: (REPORT_2028, RUN_2028)}
 
@@ -742,6 +770,17 @@ class FakeAPI:
     def economy(self, country, policy_id, baseline_id, region, year):
         self.calls.append(("v1 economy", policy_id, baseline_id, region, year))
         return copy.deepcopy(GA_API_V1_RESULT)
+
+    def create_simulation(self, country, region, policy_id):
+        self.calls.append(("v1 simulation", region, policy_id))
+        return 500 + policy_id % 10
+
+    def create_report(self, country, baseline_sim, reform_sim, year):
+        self.calls.append(("v1 report", baseline_sim, reform_sim, year))
+        return 601
+
+    def complete_report(self, country, report_id, output):
+        self.calls.append(("v1 complete", report_id))
 
     # API v2
 
@@ -804,6 +843,12 @@ class FakeAPI:
     def delete_team_report(self, country, report_uuid):
         self.calls.append(("deleted", report_uuid))
         return True
+
+    def team_report(self, country, report_uuid):
+        self.calls.append(("read team report", report_uuid))
+        if self.linked is None:
+            return None
+        return {"id": report_uuid, "legacy_report_id": None, **self.linked}
 
     report_url = staticmethod(pa.PublicAPI.report_url)
 
@@ -965,8 +1010,10 @@ def test_record_for_keeps_a_run_id_only_for_api_v2_scores():
         "report_id": REPORT_2027,
         "run_id": RUN_2027,
     }
+    # Multi-year writes, which keep the stored notes' other years.
+    api_v1_notes["impacts_by_year"] = {"2027": {"datasetName": "policyengine-us-data"}}
     through_v2 = sv.record_for(
-        REFORM, _score_v2(FakeAPI(), REFORM, [2028]), BASELINE, False, api_v1_notes
+        REFORM, _score_v2(FakeAPI(), REFORM, [2028]), BASELINE, True, api_v1_notes
     )
     notes = through_v2["model_notes"]
     assert (notes["scored_via"], notes["report_id"], notes["run_id"]) == (
@@ -974,8 +1021,9 @@ def test_record_for_keeps_a_run_id_only_for_api_v2_scores():
         REPORT_2028,
         RUN_2028,
     )
+    assert set(notes["impacts_by_year"]) == {"2027", "2028"}
     through_v1 = sv.record_for(
-        REFORM, sv.score(FakeAPI(), REFORM, [2027], log=quiet), BASELINE, False,
+        REFORM, sv.score(FakeAPI(), REFORM, [2027], log=quiet), BASELINE, True,
         api_v2_notes,
     )  # fmt: skip
     notes = through_v1["model_notes"]
@@ -1060,12 +1108,14 @@ class Table:
     def execute(self):
         if self.operation != "select":
             self.database.writes.append((self.name, self.operation))
-        return types.SimpleNamespace(data=[])
+            return types.SimpleNamespace(data=[])
+        return types.SimpleNamespace(data=self.database.rows.get(self.name, []))
 
 
 class Database:
-    def __init__(self):
+    def __init__(self, rows=None):
         self.writes = []
+        self.rows = rows or {}  # what a select on each table reads
 
     def table(self, name):
         return Table(self, name)
@@ -1184,25 +1234,38 @@ def test_paused_setting_refuses_replacing_temporary_reports(monkeypatch, capsys)
 @pytest.mark.parametrize(
     "option", [[], ["--report-api", "v1"]], ids=["setting", "option"]
 )
-def test_an_api_v1_write_refuses_a_bill_last_written_through_api_v2(
+def test_an_api_v1_write_stops_before_scoring_when_the_team_report_names_api_v2(
     monkeypatch, capsys, tmp_path, option
 ):
-    # API v1 refuses to point a team report that names an API v2 report back
-    # at an API v1 report (400), so the run stops before scoring, leaving no
-    # API v1 report behind.
-    api, database = FakeAPI(), Database()
+    # API v1 refuses (400) to point a team report that names an API v2 report
+    # (one an API v2 --write saved, or one API v1's move of saved records
+    # gave an API v2 report) back at an API v1 report. So the run reads the
+    # bill's team report first and stops before scoring, leaving no API v1
+    # report behind, whatever the bill's stored notes say.
+    linked_bill = {"research": [{"app_report_id": EXISTING_UUID}]}
+    argv = [
+        "--reform-json", str(_reform_file(tmp_path)), "--year", "2027", "--write",
+        *option,
+    ]  # fmt: skip
+    api = FakeAPI(linked={"report_id": REPORT_2027, "legacy_report_id": 601})
+    database = Database(rows=linked_bill)
     _cli(monkeypatch, api, database)
-    reform_file = tmp_path / "reform.json"
-    stored = {"scored_via": "api_v2", "report_id": REPORT_2027, "run_id": RUN_2027}
-    reform_file.write_text(
-        json.dumps(
-            {**REFORM, "_stored_baseline_params": BASELINE, "_stored_notes": stored}
-        )
-    )
-    argv = ["--reform-json", str(reform_file), "--year", "2027", "--write", *option]
     assert _run(argv) == 2
-    assert "through API v2" in capsys.readouterr().err
-    assert api.calls == [] and database.writes == []
+    assert "names an API v2 report" in capsys.readouterr().err
+    assert api.calls == [("read team report", EXISTING_UUID)]
+    assert database.writes == []
+
+    # A team report naming only an API v1 report is pointed at the new one.
+    api = FakeAPI(linked={"report_id": None, "legacy_report_id": 600})
+    _cli(monkeypatch, api, Database(rows=linked_bill))
+    assert _run(argv) == 0
+    assert api.calls[-1] == ("repointed", EXISTING_UUID, 601, None, None)
+
+    # A team report that is gone: a new one is saved.
+    api = FakeAPI(linked=None, repoint_error=404)
+    _cli(monkeypatch, api, Database(rows=linked_bill))
+    assert _run(argv) == 0
+    assert api.calls[-1] == ("saved", 601, None, None)
 
 
 def test_api_v2_scoring_stops_when_a_run_fails(monkeypatch, tmp_path):
