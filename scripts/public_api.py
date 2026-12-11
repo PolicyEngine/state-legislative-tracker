@@ -51,6 +51,36 @@ PUBLIC_API_URL, PUBLIC_API_AUTH0_DOMAIN and PUBLIC_API_AUDIENCE (production
 by default; staging is staging-api.policyengine.org with
 policyengine-api-staging.uk.auth0.com). The scripts read .env.local and .env
 too (load_env).
+
+API v2's economy reports, which score_via_api.py's API v2 path uses, are
+API v1's /v2/ routes (same master):
+
+- GET /v2/model-catalog?country_id= -> result: the catalog of the
+  PolicyEngine.py version API v1 runs: policyengine_version, and model.id,
+  the tax-benefit model's UUID (fastapi_routes/v2/metadata/catalog_routes.py).
+- GET /v2/model-catalog/parameters?country_id=&policyengine_version=&name=
+  (the key repeated, at most 100 names) -> result.parameters, each with its
+  catalog UUID (id) and name, and missing_names, the names that version
+  has no parameter for.
+- POST /v2/policies?country_id=&policyengine_version= {"country_id",
+  "tax_benefit_model_id", "parameter_values": [{"parameter_id", "value",
+  "start_date", "end_date"}]} -> result.item.id, the policy's UUID; 201
+  new, 200 when the same content is stored. A policy may not set a model
+  assumption (gov.simulation): that answers 422 with code
+  dynamic_parameters (fastapi_routes/v2/policies/routes.py).
+- POST /v2/reports?country_id= {"kind": "economy", "country_id", "year",
+  "region_code", "baseline", "reform"}, each simulation {"policy_id"}, or
+  {} for current law -> 201, result.item: the report (id) and the run it
+  started or joined (run.id). A 502 naming report_id and run_id means the
+  report was created but couldn't be read back. A server credential with
+  no user is enough (fastapi_routes/v2/reports/routes.py).
+- GET /v2/reports/{id}?country_id=&run_id= -> result.item: the run's status
+  (pending, running, succeeded, or failed with error_message), the
+  versions it runs on (run.country_package_version and
+  run.policyengine_version), the dataset (dataset_name) and, once the run
+  has succeeded, its economy result (result: the fields and nesting of API
+  v1's economy result, without policyengine_bundle;
+  services/v2/stored_reports/economy_results/types.py).
 """
 
 from __future__ import annotations
@@ -60,6 +90,7 @@ import os
 import re
 import time
 import uuid
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
@@ -81,6 +112,8 @@ RETRY_WAIT_SECONDS = 15
 RETRY_MAX_WAIT_SECONDS = 240
 # Gateway answers that say nothing about the run itself.
 RETRY_STATUSES = (502, 503, 504)
+# The most parameter names API v1 reads from its catalog in one request.
+CATALOG_PARAMETER_NAMES_PER_READ = 100
 
 
 class PublicAPIError(RuntimeError):
@@ -130,6 +163,33 @@ def load_env() -> None:
     for name in (".env.local", ".env"):
         if (root / name).exists():
             load_dotenv(root / name)
+
+
+def _resource_id(value, name: str) -> str:
+    """An API v2 record's ID (a policy, report or run) as a canonical UUID,
+    so it can only ever name one path segment."""
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        raise ValueError(f"{name} must be a UUID, not {value!r}") from None
+
+
+def _period_dates(period: str) -> tuple[str, str]:
+    """A "start.end" policy period (policy_data's keys) as the UTC-midnight
+    start and end dates API v2 stores. API v1 reads an API v1 policy's
+    periods the same way when it moves the policy to API v2
+    (services/v2/policies/transformations.py parse_legacy_period), so a
+    bill's policy has the content of its moved one."""
+    parts = str(period).split(".")
+    if len(parts) != 2:
+        raise ValueError(f"the policy period {period!r} must be start.end")
+    try:
+        start, end = (date.fromisoformat(part) for part in parts)
+    except ValueError:
+        raise ValueError(f"the policy period {period!r} isn't two dates") from None
+    if end < start:
+        raise ValueError(f"the policy period {period!r} ends before it starts")
+    return f"{start.isoformat()}T00:00:00Z", f"{end.isoformat()}T00:00:00Z"
 
 
 class PublicAPI:
@@ -547,3 +607,224 @@ class PublicAPI:
     @staticmethod
     def report_url(country: str, report_uuid: str) -> str:
         return f"{APP_URL}/{_country(country)}/report/{uuid.UUID(report_uuid)}"
+
+    # ---------- API v2 reports ----------
+
+    def model_catalog(self, country: str) -> dict:
+        """The catalog of the PolicyEngine.py version API v1 runs: its
+        policyengine_version, and model, whose id is the tax-benefit
+        model's UUID."""
+        return self._ok(
+            "GET", "/v2/model-catalog", params={"country_id": _country(country)}
+        )["result"]
+
+    def catalog_parameter_ids(
+        self, country: str, policyengine_version: str, names
+    ) -> dict[str, str]:
+        """Each named parameter's UUID in that catalog version, read
+        CATALOG_PARAMETER_NAMES_PER_READ names at a time. Raises ValueError
+        naming any parameter the version lacks."""
+        country_id = _country(country)
+        names = list(dict.fromkeys(names))
+        ids: dict[str, str] = {}
+        for first in range(0, len(names), CATALOG_PARAMETER_NAMES_PER_READ):
+            result = self._ok(
+                "GET",
+                "/v2/model-catalog/parameters",
+                params={
+                    "country_id": country_id,
+                    "policyengine_version": policyengine_version,
+                    "name": names[first : first + CATALOG_PARAMETER_NAMES_PER_READ],
+                },
+            )["result"]
+            ids.update(
+                {
+                    parameter["name"]: str(parameter["id"])
+                    for parameter in result["parameters"]
+                }
+            )
+        missing = [name for name in names if name not in ids]
+        if missing:
+            raise ValueError(
+                f"API v2's catalog (PolicyEngine.py {policyengine_version}) has no "
+                f"parameter {', '.join(missing)}"
+            )
+        return ids
+
+    def create_v2_policy(self, country: str, data: dict) -> str:
+        """Store policy data (policy_data's shape: {parameter: {"start.end":
+        value}}) as an API v2 policy bound to the catalog of the
+        PolicyEngine.py version API v1 runs; returns the policy's UUID. The
+        same content gives the stored policy's UUID."""
+        country_id = _country(country)
+        catalog = self.model_catalog(country)
+        version = catalog["policyengine_version"]
+        parameter_ids = self.catalog_parameter_ids(country, version, sorted(data))
+        values = []
+        for name in sorted(data):
+            for period, value in sorted(data[name].items()):
+                start_date, end_date = _period_dates(period)
+                values.append(
+                    {
+                        "parameter_id": parameter_ids[name],
+                        "value": value,
+                        "start_date": start_date,
+                        "end_date": end_date,
+                    }
+                )
+        payload = self._ok(
+            "POST",
+            "/v2/policies",
+            params={"country_id": country_id, "policyengine_version": version},
+            body={
+                "country_id": country_id,
+                "tax_benefit_model_id": catalog["model"]["id"],
+                "parameter_values": values,
+            },
+        )
+        return _resource_id(payload["result"]["item"]["id"], "the policy's ID")
+
+    def create_economy_report(
+        self,
+        country: str,
+        *,
+        year: int,
+        region: str,
+        reform_policy_id: str,
+        baseline_policy_id: str | None = None,
+    ) -> tuple[str, str]:
+        """Create an API v2 economy report of the reform policy over the
+        baseline policy (None: current law) in one year and region, and
+        start its run, or join that report's run already under way or done
+        on the same versions. Returns (report ID, run ID)."""
+        country_id = _country(country)
+        if not REGION.match(region):
+            raise ValueError(
+                f"region {region!r} is not a US national, state or district region"
+            )
+        baseline = (
+            {}
+            if baseline_policy_id is None
+            else {"policy_id": _resource_id(baseline_policy_id, "baseline_policy_id")}
+        )
+        body = {
+            "kind": "economy",
+            "country_id": country_id,
+            "year": int(year),
+            "region_code": region,
+            "baseline": baseline,
+            "reform": {"policy_id": _resource_id(reform_policy_id, "reform_policy_id")},
+        }
+        status, payload = self._request(
+            "POST", "/v2/reports", params={"country_id": country_id}, body=body
+        )
+        if not isinstance(payload, dict):
+            payload = {"message": payload}
+        if status in (200, 201):
+            item = payload["result"]["item"]
+            return (
+                _resource_id(item["id"], "the report's ID"),
+                _resource_id(item["run"]["id"], "the run's ID"),
+            )
+        if status == 502 and payload.get("report_id") and payload.get("run_id"):
+            # Created, but not read back: the report and run exist.
+            return (
+                _resource_id(payload["report_id"], "the report's ID"),
+                _resource_id(payload["run_id"], "the run's ID"),
+            )
+        raise PublicAPIError(
+            f"POST /v2/reports gave {status}: {payload.get('message')}", status, payload
+        )
+
+    def economy_report(
+        self,
+        country: str,
+        report_id: str,
+        run_id: str,
+        *,
+        poll_seconds: float = 10,
+        timeout_seconds: float = 3600,
+        max_retries: int = 5,
+    ) -> dict:
+        """The API v2 economy report read at its run run_id, once that run
+        has ended: the report's item, with the result.
+
+        A pending or running run is read again every poll_seconds; a failed
+        one raises with its error message. A read that gets no usable answer
+        (no response, a 502, 503 or 504, or a body that isn't a JSON object)
+        is retried with backoff (RETRY_WAIT_SECONDS, doubling), up to
+        max_retries times in a row; any other refusal raises. No wait runs
+        past the deadline, timeout_seconds from the first read."""
+        import requests
+
+        path = f"/v2/reports/{_resource_id(report_id, 'report_id')}"
+        params = {
+            "country_id": _country(country),
+            "run_id": _resource_id(run_id, "run_id"),
+        }
+        no_response = (
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+            requests.exceptions.ChunkedEncodingError,
+        )
+        deadline = self.clock() + timeout_seconds
+        retries = 0
+        while True:
+            status = payload = problem = None
+            try:
+                status, payload = self._request("GET", path, params=params)
+            except no_response as error:
+                problem = f"no response ({type(error).__name__})"
+            if problem is None and not isinstance(payload, dict):
+                problem = f"a {status} answer that isn't a JSON object"
+                payload = None
+            if problem is None and status == 200:
+                item = (payload.get("result") or {}).get("item") or {}
+                run = item.get("run") or {}
+                run_status = run.get("status")
+                if run_status == "succeeded":
+                    return item
+                if run_status == "failed":
+                    raise PublicAPIError(
+                        f"the API v2 report's run {params['run_id']} failed: "
+                        f"{run.get('error_message') or 'no reason given'}",
+                        status,
+                        payload,
+                    )
+                if run_status not in ("pending", "running"):
+                    raise PublicAPIError(
+                        f"GET {path} gave a run status of {run_status!r}",
+                        status,
+                        payload,
+                    )
+                retries = 0
+                self._wait(
+                    deadline,
+                    poll_seconds,
+                    f"the API v2 report's run {params['run_id']} was still "
+                    f"{run_status} after {timeout_seconds:.0f}s",
+                )
+                continue
+            if problem is None:
+                message = payload.get("message")
+                if status not in RETRY_STATUSES:
+                    raise PublicAPIError(
+                        f"GET {path} gave {status}: {message}", status, payload
+                    )
+                problem = f"{status}: {message}"
+            retries += 1
+            if retries > max_retries:
+                raise PublicAPIError(
+                    f"the API v2 report read got no usable answer {retries} times "
+                    f"in a row; the last was {problem}",
+                    status,
+                    payload,
+                )
+            self._wait(
+                deadline,
+                min(RETRY_MAX_WAIT_SECONDS, RETRY_WAIT_SECONDS * 2 ** (retries - 1)),
+                f"gave up on the API v2 report's run {params['run_id']} after "
+                f"{timeout_seconds:.0f}s; the last read got {problem}",
+                status,
+                payload,
+            )

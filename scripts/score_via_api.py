@@ -223,14 +223,39 @@ def dataset_from_bundle(result: dict) -> dict:
     }
 
 
-def map_result(result: dict, state: str) -> dict:
+def dataset_from_report(item: dict) -> dict:
+    """dataset_from_bundle's dict for an API v2 report read at a succeeded
+    run: the dataset the report names (dataset_name, the catalog's name for
+    it), the data revision the run used (the result's data_version) and the
+    country package version it ran (run.country_package_version). API v2
+    reports neither the dataset's file nor its SHA-256, and no release
+    version apart from the revision."""
+    run = item.get("run") or {}
+    result = item.get("result") or {}
+    revision = result.get("data_version") or None
+    return {
+        "name": item.get("dataset_name"),
+        "version": revision,
+        "revision": revision,
+        "sha256": None,
+        "model_version": run.get("country_package_version")
+        or result.get("model_version"),
+        "uri": None,
+    }
+
+
+def map_result(result: dict, state: str, dataset: dict | None = None) -> dict:
     """An API economy result as compute_impacts' impacts dict.
 
     For a state, stateRevenueImpact is the API's state_tax_revenue_impact:
     the change in the state tax total the API counts for each household.
     compute_impacts sums the change in state_income_tax over tax units, so
     the two measures are close but not the same variable, and a bill scored
-    both ways need not match to the dollar."""
+    both ways need not match to the dollar.
+
+    dataset tags the district results (dataset_from_report for an API v2
+    result); by default it is read from the policyengine_bundle API v1 adds
+    to its results."""
     budget = result.get("budget") or {}
     revenue = budget.get(
         "tax_revenue_impact" if state == "us" else "state_tax_revenue_impact"
@@ -251,7 +276,8 @@ def map_result(result: dict, state: str) -> dict:
         "winnersLosers": winners_losers(result.get("intra_decile")),
         "decileImpact": decile_impact(result.get("decile")),
     }
-    dataset = dataset_from_bundle(result)
+    if dataset is None:
+        dataset = dataset_from_bundle(result)
     districts = district_impacts(result, state) if state != "us" else None
     if districts:
         impacts["districtImpacts"] = districts
@@ -294,13 +320,20 @@ def analysis_years(year: int, through: int | None, multi_year: bool) -> list[int
     return list(range(year, through + 1))
 
 
-def score(api, reform: dict, years: list[int], *, log=print) -> dict:
-    """Run the reform for each year. Nothing is saved in App v3 here:
-    save_report does that, on --write runs only.
+def score(
+    api, reform: dict, years: list[int], *, report_api: str = "v1", log=print
+) -> dict:
+    """Run the reform for each year, through API v1 (report_api "v1", the
+    default) or API v2 ("v2": score_through_api_v2). Nothing is saved in
+    App v3 here: save_report does that, on --write runs only.
 
     reform: {"id", "state", "label", "reform", "baseline"?} (publish-reform's
     config shape). The dataset is the latest year's, as the record's root
     fields are."""
+    if report_api == "v2":
+        return score_through_api_v2(api, reform, years, log=log)
+    if report_api != "v1":
+        raise ValueError(f"report_api must be v1 or v2, not {report_api!r}")
     years = sorted(set(years))
     if not years:
         raise ValueError("no years to score")
@@ -429,6 +462,93 @@ def baseline_values(reform: dict) -> dict | None:
     return values
 
 
+# ============== API v2 ==============
+
+# The setting that chooses the API a run scores and saves bills' reports
+# through: unset or "v1" for API v1, "v2" for API v2, or "paused", which
+# refuses every run that saves or changes a team report or writes to
+# Supabase (a run that only scores still scores, through API v1).
+# --report-api overrides it for one run.
+REPORT_API_VARIABLE = "TRACKER_REPORT_API"
+REPORT_APIS = ("v1", "v2", "paused")
+
+
+def report_api_setting(value: str | None) -> str:
+    """A TRACKER_REPORT_API value as v1, v2 or paused; unset or empty is v1.
+    Any other value is refused (ValueError), so a mistyped setting can't
+    fall back to API v1 unnoticed."""
+    if not value:
+        return "v1"
+    if value not in REPORT_APIS:
+        raise ValueError(
+            f"{REPORT_API_VARIABLE} must be v1, v2 or paused (unset means v1), "
+            f"not {value!r}"
+        )
+    return value
+
+
+def score_through_api_v2(api, reform: dict, years: list[int], *, log=print) -> dict:
+    """score() through API v2: an API v2 policy for the reform (and one for
+    its baseline policy, if it has one; otherwise current law), then an API
+    v2 economy report for each year, read once its run has ended. A failed
+    run stops the run (PublicAPIError) before anything is saved.
+
+    The reports exist once scored, so report_id and run_id are already the
+    latest year's (the year record_for puts at the root), which the bill's
+    team report names; reports_by_year has every year's."""
+    years = sorted(set(years))
+    if not years:
+        raise ValueError("no years to score")
+    state = reform["state"].lower()
+    region = "us" if state == "us" else f"state/{state}"
+    label = reform.get("label") or reform["id"]
+    policy_id = api.create_v2_policy(COUNTRY, policy_data(reform["reform"]))
+    baseline_id = None
+    if reform.get("baseline"):
+        baseline_id = api.create_v2_policy(COUNTRY, policy_data(reform["baseline"]))
+    over = "current law" if baseline_id is None else f"policy {baseline_id}"
+    log(f"  API v2 policy {policy_id} over {over}, {region}")
+
+    by_year, results, datasets, reports = {}, {}, {}, {}
+    for year in years:
+        report_id, run_id = api.create_economy_report(
+            COUNTRY,
+            year=year,
+            region=region,
+            reform_policy_id=policy_id,
+            baseline_policy_id=baseline_id,
+        )
+        log(f"  economy report {report_id} ({year}), run {run_id}...")
+        item = api.economy_report(COUNTRY, report_id, run_id)
+        if not item.get("result"):
+            raise PublicAPIError(
+                f"the API v2 report {report_id}'s run {run_id} succeeded with no result"
+            )
+        results[year] = item["result"]
+        datasets[year] = dataset_from_report(item)
+        by_year[year] = map_result(results[year], state, datasets[year])
+        reports[year] = {"report_id": report_id, "run_id": run_id}
+    latest = reports[years[-1]]
+    return {
+        "report_api": "v2",
+        "policy_id": policy_id,
+        "baseline_policy_id": baseline_id,
+        "region": region,
+        "label": label,
+        "report_id": latest["report_id"],
+        "run_id": latest["run_id"],
+        "reports_by_year": reports,
+        # Set by save_report on a --write or --save-report run.
+        "app_report_id": None,
+        "app_report_url": None,
+        "dataset": datasets[years[-1]],
+        "datasets_by_year": datasets,
+        "impacts_by_year": by_year,
+        "results": results,
+        "years": years,
+    }
+
+
 def _notes_dict(notes) -> dict:
     """Stored model_notes as a dict (older rows may hold a JSON string)."""
     if isinstance(notes, str):
@@ -453,7 +573,12 @@ def record_for(
     with its own dataset and district tags, and the other years and notes
     already stored are kept. Without it, model_notes is replaced, as
     compute_impacts' single-year write replaces it, so no impacts_by_year
-    from an earlier run is left beside the new numbers."""
+    from an earlier run is left beside the new numbers.
+
+    An API v2 score (score_through_api_v2) keeps its policy UUIDs, report
+    and run in model_notes, and leaves the policy_id column empty: that
+    column holds API v1 policy numbers (an integer)."""
+    api_v2 = scored.get("report_api") == "v2"
     latest = scored["years"][-1]
     root = scored["impacts_by_year"][latest]
     dataset = scored["dataset"]
@@ -491,7 +616,7 @@ def record_for(
     notes.update(
         {
             "analysis_year": latest,
-            "scored_via": "public_api",
+            "scored_via": "api_v2" if api_v2 else "public_api",
             "policy_id": scored["policy_id"],
             "baseline_policy_id": scored["baseline_policy_id"],
             "report_id": scored.get("report_id"),
@@ -500,11 +625,15 @@ def record_for(
             **district_congress_notes(root),
         }
     )
+    if api_v2:
+        notes["run_id"] = scored.get("run_id")
+    else:
+        notes.pop("run_id", None)
     return {
         "id": reform["id"],
         "computed": True,
         "computed_at": root["computedAt"],
-        "policy_id": scored["policy_id"],
+        "policy_id": None if api_v2 else scored["policy_id"],
         "budgetary_impact": root["budgetaryImpact"],
         "poverty_impact": root["povertyImpact"],
         "child_poverty_impact": root["childPovertyImpact"],
