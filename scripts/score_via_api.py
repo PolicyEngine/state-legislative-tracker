@@ -80,7 +80,8 @@ has no Public API form and is refused: score it with compute_impacts.py.
 Scoring through API v2 also needs numpy, pyyaml and python-dotenv, since it
 reads compute_impacts.py's list of state datasets. A reform that names a
 bracket (a "brackets[N]" step) needs policyengine-us installed, through
-either API, to read the bracket's name in the model (model_parameter_name).
+either API, to read the bracket's name in the model (model_parameter_name),
+and compute_impacts.py's own needs (numpy, pyyaml, python-dotenv).
 """
 
 from __future__ import annotations
@@ -464,12 +465,14 @@ def score(
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
-    policy_id = api.create_policy(COUNTRY, policy_data(reform["reform"]), label)
+    # Both policies' data first, so a name the model lacks stops the run
+    # before either policy is made.
+    reform_data = policy_data(reform["reform"])
+    baseline_data = policy_data(reform["baseline"]) if reform.get("baseline") else None
+    policy_id = api.create_policy(COUNTRY, reform_data, label)
     baseline_id = 0
-    if reform.get("baseline"):
-        baseline_id = api.create_policy(
-            COUNTRY, policy_data(reform["baseline"]), f"{label} (baseline)"
-        )
+    if baseline_data is not None:
+        baseline_id = api.create_policy(COUNTRY, baseline_data, f"{label} (baseline)")
     log(
         f"  policy {policy_id} over {'current law' if baseline_id == 0 else f'policy {baseline_id}'}, {region}"
     )
@@ -575,15 +578,14 @@ def baseline_values(reform: dict) -> dict | None:
     policyengine-us (None when it isn't installed)."""
     if reform.get("baseline"):
         return {k: v for k, v in reform["baseline"].items() if k in reform["reform"]}
-    try:
-        # The tree policy_data reads bracket names from, built once.
-        params = _model_parameters()
-        from compute_impacts import _period_start, _plain, _resolve_parameter
-    except Exception:
-        params = None
+    # The tree policy_data reads bracket names from, built once. One that
+    # fails to build stops the run; only a missing policyengine-us is passed.
+    params = _model_parameters()
     if params is None:
         print("  Warning: policyengine-us isn't installed; baseline_params left empty")
         return None
+    from compute_impacts import _period_start, _plain, _resolve_parameter
+
     values = {}
     for path, periods in reform["reform"].items():
         if path.startswith("_"):
@@ -642,10 +644,14 @@ def score_through_api_v2(api, reform: dict, years: list[int], *, log=print) -> d
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
-    policy_id = api.create_v2_policy(COUNTRY, policy_data(reform["reform"]))
+    # Both policies' data first, so a name the model lacks stops the run
+    # before either policy is made.
+    reform_data = policy_data(reform["reform"])
+    baseline_data = policy_data(reform["baseline"]) if reform.get("baseline") else None
+    policy_id = api.create_v2_policy(COUNTRY, reform_data)
     baseline_id = None
-    if reform.get("baseline"):
-        baseline_id = api.create_v2_policy(COUNTRY, policy_data(reform["baseline"]))
+    if baseline_data is not None:
+        baseline_id = api.create_v2_policy(COUNTRY, baseline_data)
     over = "current law" if baseline_id is None else f"policy {baseline_id}"
     log(f"  API v2 policy {policy_id} over {over}, {region}")
 

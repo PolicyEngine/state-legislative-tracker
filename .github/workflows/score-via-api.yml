@@ -160,7 +160,9 @@ jobs:
         run: |
           pip install requests supabase python-dotenv
           # Scoring reads current law from policyengine-us for a bill with
-          # no stored baseline_params (score_via_api.baseline_values).
+          # no stored baseline_params (score_via_api.baseline_values), and
+          # the model's name for each bracket a bill changes
+          # (score_via_api.model_parameter_name).
           if [ "$ACTION" = score ]; then
             pip install numpy pyyaml policyengine-us
           fi
