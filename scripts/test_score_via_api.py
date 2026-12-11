@@ -828,6 +828,14 @@ class FakeAPI:
             raise AttributeError(name)
         raise AssertionError(f"unexpected API call: {name}")
 
+    def team_report(self, country, report_uuid):
+        # An API v1 --write reads the bill's team report first (D8 · 8): here
+        # it names an API v1 report only, unless it is gone. Not recorded in
+        # calls, which these tests compare whole.
+        if self.gone:
+            return None
+        return {"id": report_uuid, "report_id": None, "legacy_report_id": 600}
+
     def create_policy(self, country, data, label):
         self.calls.append(("policy", label))
         return next(self.next_policy)

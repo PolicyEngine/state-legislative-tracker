@@ -7,6 +7,24 @@ also saves an App v3 report anyone can open, as a team report, and the bill's
 review PR links it. A run without --write or --save-report scores only: it
 saves no report, so it leaves nothing behind in App v3.
 
+It scores through API v1 or API v2, as the TRACKER_REPORT_API setting says
+(--report-api overrides it for one run, but can't lift paused for a run that
+saves or writes):
+
+- unset or v1: API v1. An API v1 policy, then API v1's economy route for
+  each year; --write and --save-report then save an API v1 report holding
+  the latest year's result, which the team report names (legacy_report_id).
+- v2: API v2. An API v2 policy (POST /v2/policies, each parameter named by
+  its model-catalog ID), then an API v2 economy report for each year (POST
+  /v2/reports), read until its run ends. --write and --save-report point
+  the team report at the latest year's API v2 report and its run
+  (report_id, current_run_id). reform_impacts.policy_id is null, since the
+  column holds API v1 policy numbers; model_notes keeps the API v2 policy,
+  report and run IDs.
+- paused: --write, --save-report and --delete-report are refused, while API
+  v1 report outputs move to API v2; a run that only scores scores through
+  API v1.
+
 The result is written in the shapes scripts/compute_impacts.py writes
 (scripts/db_schema.py), so the tracker and App v3 read it unchanged. Two
 differences, because the API reports them differently:
@@ -16,7 +34,9 @@ differences, because the API reports them differently:
   stay null, since the API result has no district household counts or
   poverty;
 - policyengine_us_version and the dataset come from the result's
-  policyengine_bundle, the versions the API ran.
+  policyengine_bundle, the versions the API ran (through API v2: the run's
+  country package version and data revision, named as
+  compute_impacts.STATE_DATASETS names that revision; dataset_from_report).
 
 Usage:
     python scripts/score_via_api.py --reform-id ga-hb12-2027 --output /tmp/ga-hb12.json
@@ -25,6 +45,7 @@ Usage:
     python scripts/score_via_api.py --reform-id ok-sb2156 --year 2026 --multi-year --through 2028 --write
     python scripts/score_via_api.py --reform-json /tmp/reform-config.json --save-report
     python scripts/score_via_api.py --reform-id ga-hb12-2027 --delete-report
+    python scripts/score_via_api.py --reform-id ga-hb12-2027 --report-api v2 --output /tmp/ga-hb12.json
 
 --through needs --multi-year and a year no earlier than --year (or the
 reform's first year). The saved report shows the latest year scored, the
@@ -54,6 +75,8 @@ for --write, --save-report and --delete-report. --reform-id, --write and --delet
 also need SUPABASE_URL and SUPABASE_KEY. They can be set in .env.local or
 .env. A reform that names a built-in policyengine-us reform (_use_reform)
 has no Public API form and is refused: score it with compute_impacts.py.
+Scoring through API v2 also needs numpy, pyyaml and python-dotenv, since it
+reads compute_impacts.py's list of state datasets.
 """
 
 from __future__ import annotations
@@ -417,12 +440,15 @@ def score(
 
 
 def save_report(api, scored: dict, *, existing: str | None = None, log=print) -> dict:
-    """Save the App v3 report: two simulations, a report holding the latest
-    year's result (the year record_for puts at the root), and the team report
-    readers open, which API v1 holds for this server client. Returns
-    {report_id, app_report_id, app_report_url}; app_report_url is None on any
-    API but API v1 production, whose reports alone App v3 at policyengine.org
-    opens.
+    """Save the App v3 report: the team report readers open, which API v1
+    holds for this server client, naming the latest year's report (the year
+    record_for puts at the root). Through API v1 that report is made here,
+    from two simulations and the year's result. Through API v2 scoring made
+    it already, so the team report names it and the run it shows
+    (scored["report_id"], scored["run_id"]). Returns {report_id,
+    app_report_id, app_report_url}; app_report_url is None unless the client
+    talks to the production API (api.production), whose reports alone App v3
+    at policyengine.org opens.
 
     existing is the bill's team report from an earlier --write run
     (saved_report_id). It is pointed at the new report, keeping its UUID and
@@ -430,23 +456,30 @@ def save_report(api, scored: dict, *, existing: str | None = None, log=print) ->
     report of this client with that ID (404: it is gone, another client
     created it, or it is a user-report association saved before team
     reports), a new team report is saved and the old one is left as it is.
-    Any other refusal stops the run."""
+    Any other refusal stops the run (an API v2 report named on a team report
+    the move of API v1 report outputs hasn't reached gets 400)."""
     year = scored["years"][-1]
-    region = scored["region"]
-    # The economy route reads policy 0 as current law; a simulation needs the
-    # stored current-law policy itself.
-    baseline_sim = api.create_simulation(
-        COUNTRY, region, scored["baseline_policy_id"] or current_law_id()
-    )
-    reform_sim = api.create_simulation(COUNTRY, region, scored["policy_id"])
-    report_id = api.create_report(COUNTRY, baseline_sim, reform_sim, year)
-    api.complete_report(COUNTRY, report_id, scored["results"][year])
     fields = {"name": scored["label"], "source_note": SOURCE_NOTE}
+    if scored.get("report_api") == "v2":
+        report_id = scored["report_id"]
+        legacy_report = ()
+        fields.update(report_id=report_id, current_run_id=scored["run_id"])
+    else:
+        region = scored["region"]
+        # The economy route reads policy 0 as current law; a simulation needs
+        # the stored current-law policy itself.
+        baseline_sim = api.create_simulation(
+            COUNTRY, region, scored["baseline_policy_id"] or current_law_id()
+        )
+        reform_sim = api.create_simulation(COUNTRY, region, scored["policy_id"])
+        report_id = api.create_report(COUNTRY, baseline_sim, reform_sim, year)
+        api.complete_report(COUNTRY, report_id, scored["results"][year])
+        legacy_report = (report_id,)  # the team report's legacy_report_id
     report_uuid = None
     if existing:
         try:
             report_uuid = api.repoint_team_report(
-                COUNTRY, existing, report_id, **fields
+                COUNTRY, existing, *legacy_report, **fields
             )
             log(
                 f"  pointed the bill's team report {report_uuid} at report "
@@ -460,7 +493,7 @@ def save_report(api, scored: dict, *, existing: str | None = None, log=print) ->
                 "(404); saving a new team report and leaving that one as it is"
             )
     if report_uuid is None:
-        report_uuid = api.save_team_report(COUNTRY, report_id, **fields)
+        report_uuid = api.save_team_report(COUNTRY, *legacy_report, **fields)
         log(f"  saved team report {report_uuid} for report {report_id} ({year})")
     return {
         "report_id": report_id,
@@ -515,7 +548,8 @@ def baseline_values(reform: dict) -> dict | None:
 # through: unset or "v1" for API v1, "v2" for API v2, or "paused", which
 # refuses every run that saves or changes a team report or writes to
 # Supabase (a run that only scores still scores, through API v1).
-# --report-api overrides it for one run.
+# --report-api overrides it for one run, except that it can't lift paused
+# for a run that saves or writes.
 REPORT_API_VARIABLE = "TRACKER_REPORT_API"
 REPORT_APIS = ("v1", "v2", "paused")
 
@@ -955,7 +989,34 @@ def main(argv=None) -> int:
         help="Delete the bill's team report and clear its link, scoring nothing "
         "(API v1 production only; needs --reform-id)",
     )
+    parser.add_argument(
+        "--report-api",
+        choices=REPORT_APIS,
+        help=f"Score through API v1 or API v2, or pause saving (default: the "
+        f"{REPORT_API_VARIABLE} setting, else v1). Paused refuses --write, "
+        "--save-report and --delete-report and scores through API v1; a paused "
+        "setting holds those runs whatever this option says",
+    )
     args = parser.parse_args(argv)
+    try:
+        setting = report_api_setting(os.environ.get(REPORT_API_VARIABLE))
+    except ValueError as error:
+        parser.error(str(error))
+    report_api = args.report_api or setting
+    # A paused setting holds every run that saves or writes: --report-api
+    # can't lift it, only choose the API of a run that only scores.
+    if "paused" in (setting, report_api) and (
+        args.write or args.save_report or args.delete_report
+    ):
+        source = "" if setting == "paused" else " (--report-api paused)"
+        parser.error(
+            f"{REPORT_API_VARIABLE} is paused{source}: bills' team reports and "
+            "reform_impacts rows are not changed while API v1 report outputs "
+            "move to API v2, whatever --report-api says; run without --write, "
+            "--save-report and --delete-report to score only"
+        )
+    # Paused scores through API v1, saving nothing (refused above).
+    scoring_api = "v2" if report_api == "v2" else "v1"
     if args.delete_report:
         if not args.reform_id:
             parser.error("--delete-report needs --reform-id, a bill stored in Supabase")
@@ -1003,10 +1064,23 @@ def main(argv=None) -> int:
 
     # Before any compute, so a database error stops the run early.
     existing = saved_report_id(supabase, reform["id"]) if args.write else None
+    if existing and scoring_api == "v1":
+        # API v1 refuses (400) to point a team report that names an API v2
+        # report (one an API v2 --write saved, or one API v1's move of saved
+        # records reached) back at an API v1 report. Stop before scoring, so
+        # no API v1 report is left behind.
+        linked = api.team_report(COUNTRY, existing)
+        if linked and linked.get("report_id"):
+            parser.error(
+                f"{reform['id']}'s team report {existing} names an API v2 report, "
+                "and API v1 won't point it back at an API v1 report: score it "
+                f"through API v2 ({REPORT_API_VARIABLE}=v2 or --report-api v2)"
+            )
     print(
-        f"Scoring {reform['id']} ({reform['state'].upper()}) through the Public API, {years[0]}-{years[-1]}"
+        f"Scoring {reform['id']} ({reform['state'].upper()}) through API "
+        f"{scoring_api}, {years[0]}-{years[-1]}"
     )
-    scored = score(api, reform, years)
+    scored = score(api, reform, years, report_api=scoring_api)
     # Before the team report is saved, since it may read current law from
     # policyengine-us: the team report has no link until write() stores it.
     baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)

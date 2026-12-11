@@ -35,14 +35,17 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   country package version the API runs (routes/metadata_routes.py,
   country.py build_metadata).
 - POST /v2/team-reports?country_id= {"country_id", "legacy_report_id", ...}
-  -> result.item.id, a UUID anyone can open at /{country}/report/{uuid}
-  (/v2/shared-reports). A team report is a user-report association with no
-  user: API v1 holds it for the server client that created it, whose token
-  must carry the team_reports:write permission, so the tracker's credential
-  is the only one it needs. PATCH /v2/team-reports/{uuid}?country_id=
-  {"legacy_report_id", ...} points it at another v1 report and keeps its
-  UUID; DELETE /v2/team-reports/{uuid}?country_id= deletes it (204). Any
-  other client gets 404 for it (fastapi_routes/v2/user_reports/routes.py).
+  or {"country_id", "report_id", "current_run_id", ...} -> result.item.id,
+  a UUID anyone can open at /{country}/report/{uuid} (/v2/shared-reports).
+  A team report is a user-report association with no user: API v1 holds it
+  for the server client that created it, whose token must carry the
+  team_reports:write permission, so the tracker's credential is the only
+  one it needs. It names an API v1 report (legacy_report_id) or an API v2
+  report and the run its page shows (report_id, current_run_id). PATCH
+  /v2/team-reports/{uuid}?country_id= with either kind points it at
+  another report and keeps its UUID; DELETE
+  /v2/team-reports/{uuid}?country_id= deletes it (204). Any other client
+  gets 404 for it (fastapi_routes/v2/user_reports/routes.py).
 - GET /v2/user-reports?country_id=&offset=&limit= -> result.items, a page
   of one owner's user-report associations, with has_more; DELETE
   /v2/user-reports/{uuid}?country_id= deletes one (204). A server names the
@@ -568,22 +571,50 @@ class PublicAPI:
             if value
         }
 
+    @staticmethod
+    def _team_report_reference(legacy_report_id, report_id, current_run_id) -> dict:
+        """The report a team report names: an API v1 report (legacy_report_id)
+        or an API v2 report and the run it shows (report_id with
+        current_run_id), never both and never neither. Checked before any
+        request."""
+        if legacy_report_id is not None:
+            if report_id is not None or current_run_id is not None:
+                raise ValueError(
+                    "a team report names an API v1 report or an API v2 report, not both"
+                )
+            return {"legacy_report_id": _int_id(legacy_report_id, "legacy_report_id")}
+        if report_id is None or current_run_id is None:
+            raise ValueError(
+                "a team report names an API v1 report (legacy_report_id) or an "
+                "API v2 report with its run (report_id and current_run_id)"
+            )
+        return {
+            "report_id": _resource_id(report_id, "report_id"),
+            "current_run_id": _resource_id(current_run_id, "current_run_id"),
+        }
+
     def save_team_report(
         self,
         country: str,
-        legacy_report_id: int,
+        legacy_report_id: int | None = None,
         *,
+        report_id: str | None = None,
+        current_run_id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         source_note: str | None = None,
     ) -> str:
-        """Save the v1 report as a team report; returns its UUID, the ID in
-        its link. Only this client (its client ID) can change or delete it
-        later."""
+        """Save a team report naming an API v1 report (legacy_report_id) or
+        an API v2 report and its run (report_id, current_run_id); returns its
+        UUID, the ID in its link. Only this client (its client ID) can change
+        or delete it later."""
+        reference = self._team_report_reference(
+            legacy_report_id, report_id, current_run_id
+        )
         country_id = _country(country)
         body = {
             "country_id": country_id,
-            "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
+            **reference,
             **self._presentation(name, description, source_note),
         }
         payload = self._ok(
@@ -598,19 +629,27 @@ class PublicAPI:
         self,
         country: str,
         report_uuid: str,
-        legacy_report_id: int,
+        legacy_report_id: int | None = None,
         *,
+        report_id: str | None = None,
+        current_run_id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         source_note: str | None = None,
     ) -> str:
-        """Point a team report at another v1 report, keeping its UUID and so
-        its link; returns the UUID. A team report that is gone, or that
-        another client created, answers 404 (PublicAPIError.status)."""
+        """Point a team report at another API v1 report, or at an API v2
+        report and its run, keeping its UUID and so its link; returns the
+        UUID. A team report that is gone, or that another client created,
+        answers 404 (PublicAPIError.status). One that still names an API v1
+        report the move of API v1 report outputs hasn't reached refuses an
+        API v2 report with 400."""
+        reference = self._team_report_reference(
+            legacy_report_id, report_id, current_run_id
+        )
         country_id = _country(country)
         report_uuid = _association_id(report_uuid)
         body = {
-            "legacy_report_id": _int_id(legacy_report_id, "legacy_report_id"),
+            **reference,
             **self._presentation(name, description, source_note),
         }
         payload = self._ok(
