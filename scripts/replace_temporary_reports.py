@@ -38,8 +38,9 @@ and SUPABASE_KEY (the service key: app_report_owners is closed to every other
 role). They can be set in .env.local or .env.
 
 Exit status: 0 when every bill moved (or there was nothing to move), 1 when a
-bill failed or was left as it is, 2 without the credential or against any
-API but API v1 production.
+bill failed or was left as it is, 2 without the credential, against any API
+but API v1 production, or with --apply while TRACKER_REPORT_API is paused
+(score_via_api.py).
 """
 
 from __future__ import annotations
@@ -55,7 +56,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from public_api import PublicAPI, load_env  # noqa: E402
 from score_via_api import (  # noqa: E402
     COUNTRY,
+    REPORT_API_VARIABLE,
     delete_unlinked_report,
+    report_api_setting,
     saved_report_id,
     store_report_link,
 )
@@ -155,6 +158,16 @@ def main(argv=None) -> int:
         help="Make the changes. Without it, print what would change",
     )
     args = parser.parse_args(argv)
+    try:
+        paused = report_api_setting(os.environ.get(REPORT_API_VARIABLE)) == "paused"
+    except ValueError as error:
+        parser.error(str(error))
+    if paused and args.apply:
+        parser.error(
+            f"{REPORT_API_VARIABLE} is paused: bills' team reports and links "
+            "are not changed while API v1 report outputs move to API v2; run "
+            "without --apply to see what would change"
+        )
 
     api = PublicAPI.from_env()
     if api is None:
