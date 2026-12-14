@@ -387,13 +387,16 @@ _BILL_TEXT_MARKERS = re.compile(
 )
 
 
-def fetch_bill_text(url: str | None, session=None, timeout: int = 30) -> dict | None:
+def fetch_bill_text(
+    url: str | None, session=None, timeout: int = 30, max_pdf_chars: int | None = PDF_PARSE_CHARS
+) -> dict | None:
     """The bill's text from its URL: {"text", "sha256", "source", "complete"}.
     None when there is no URL, the fetch fails, the page is not bill text
     (a short viewer shell, or a bill page with no enacting clause or
     section), or a PDF is over MAX_DOWNLOAD_BYTES; triage then reads the
     summary. "complete" is False when the download or the PDF pages stopped
-    early, so the text is an excerpt."""
+    early, so the text is an excerpt. A PDF's pages stop once max_pdf_chars
+    of text are in hand (None reads every page)."""
     if not url:
         return None
     import requests
@@ -419,7 +422,7 @@ def fetch_bill_text(url: str | None, session=None, timeout: int = 30) -> dict | 
         if "pdf" in kind or data[:5] == b"%PDF-":
             if not complete:
                 return None  # a PDF cut at the cap can't be parsed
-            text, complete = pdf_to_text(data, max_chars=PDF_PARSE_CHARS)
+            text, complete = pdf_to_text(data, max_chars=max_pdf_chars)
         else:
             text = html_to_text(_decode(data, getattr(response, "encoding", None)))
             if not _BILL_TEXT_MARKERS.search(text):
