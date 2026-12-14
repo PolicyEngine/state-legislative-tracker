@@ -55,6 +55,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -99,6 +100,11 @@ PAGE = 1000
 DEFAULT_OUTCOME_FILE = "encode-out/result.json"
 TEXT_TRIES = 2
 TEXT_RETRY_SECONDS = 10
+# The saved text's line width. The text comes back as one line (pdf_to_text
+# and html_to_text collapse whitespace), and Claude Code's Read pages a file
+# by lines: it refuses a file over its token limit, so one long line could
+# never be read in parts.
+TEXT_LINE_WIDTH = 100
 
 
 class MissingColumns(RuntimeError):
@@ -343,7 +349,8 @@ def _read_whole_text(url):
 
 def write_bill_text(row, out: Path, now, fetch=None, tries=TEXT_TRIES, wait=TEXT_RETRY_SECONDS):
     """The bill's text from its bill_text_url, to {out}/{bill_id}.txt under
-    a short header (where it came from, when, whether it is complete).
+    a short header (where it came from, when, whether it is complete),
+    wrapped at TEXT_LINE_WIDTH characters so the model can read it in parts.
     Returns the path, or None when there is no URL or no try read it."""
     url = row.get("bill_text_url")
     label = f"{row.get('state')} {row.get('bill_number')}"
@@ -364,11 +371,15 @@ def write_bill_text(row, out: Path, now, fetch=None, tries=TEXT_TRIES, wait=TEXT
     complete = "yes" if text.get("complete") else (
         "no: the download or the PDF's pages stopped early, so this is an excerpt"
     )
+    # A word longer than the width (a URL, say) keeps its own line, whole.
+    body = "\n".join(
+        textwrap.wrap(text["text"], TEXT_LINE_WIDTH, break_long_words=False, break_on_hyphens=False)
+    )
     path = out / f"{int(row['bill_id'])}.txt"
     path.write_text(
         f"Source: {url}\n"
         f"Read: {now.isoformat(timespec='seconds')} by the auto-encode select job\n"
-        f"Complete: {complete}\n\n{text['text']}\n"
+        f"Complete: {complete}\n\n{body}\n"
     )
     print(f"  {label}: saved {len(text['text'])} characters of bill text from {url}")
     return path

@@ -559,7 +559,6 @@ def test_triage_band(modelability, priority, band):
     assert tc.triage_band(modelability, priority) == band
 
 
-
 def test_pdf_pages_stop_at_max_pdf_chars_unless_it_is_none(monkeypatch):
     seen = []
 

@@ -347,6 +347,22 @@ def test_write_records_saves_the_bill_text_for_the_model(tmp_path, capsys):
     assert "saved 65 characters of bill text" in capsys.readouterr().out
 
 
+def test_long_text_is_saved_in_short_lines(tmp_path):
+    # The text comes back as one line; Read pages a file by lines.
+    words = [f"word{i}" if i % 7 else "pass-through-entity" for i in range(30000)]
+    words.append("https://le.utah.gov/" + "x" * 150)
+    text = " ".join(words)
+    path = sel.write_bill_text(text_row(), tmp_path, NOW, fetch=lambda url: {"text": text, "complete": True})
+    body = path.read_text().split("\n\n", 1)[1]
+    lines = body.splitlines()
+    assert len(lines) > 1000
+    # Every line fits, except a word longer than the width, which keeps a line of its own.
+    assert all(len(line) <= sel.TEXT_LINE_WIDTH or " " not in line for line in lines)
+    assert lines[-1] == words[-1]
+    # Nothing is lost or split.
+    assert " ".join(lines).split() == words
+
+
 def test_an_excerpt_says_so(tmp_path):
     row = text_row()
     path = sel.write_bill_text(row, tmp_path, NOW, fetch=lambda url: {"text": "Section 1.", "complete": False})
