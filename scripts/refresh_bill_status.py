@@ -3,7 +3,11 @@
 Refresh Bill Status from OpenStates API
 
 Updates legislative stage, last action, and status for tracked bills
-in the processed_bills table.
+in the processed_bills table, and the bill text link: the same request
+reads the bill's versions, and bill_text_url moves to the latest dated
+version's link (the importer's pick, openstates_monitor.bill_text_url).
+Triage sees the new link and rescores the bill
+(auto_triage.py --retriage-changed). One OpenStates request per bill.
 
 Usage:
     export $(grep -v '^#' .env | xargs)
@@ -26,13 +30,15 @@ Usage:
 
 import os
 import sys
-import json
 import argparse
 import time
 import re
 import difflib
 import requests
 from datetime import datetime
+
+from bill_identity import normalize_bill_number, same_session, session_years
+from openstates_monitor import bill_text_url
 
 # ============== Configuration ==============
 
@@ -105,15 +111,6 @@ BILL_NUMBER_RE = re.compile(r"\b(?!FY)([A-Z]{1,3}\.?\s*\d+(?:\s*S\d+)?)\b", re.I
 
 class RateLimitExhaustedError(RuntimeError):
     """Raised when OpenStates continues returning 429 after retries."""
-
-
-def normalize_bill_number(value):
-    """Normalize bill numbers across spacing and leading-zero variants."""
-    if not value:
-        return None
-
-    value = re.sub(r"\s+", "", value).replace(".", "").upper()
-    return re.sub(r"([A-Z]+)0+(\d)", r"\1\2", value)
 
 
 def normalize_text(value):
@@ -225,7 +222,7 @@ def classify_stage(actions):
     return stage
 
 
-def search_bill_on_openstates(state_name, bill_number, title=""):
+def search_bill_on_openstates(state_name, bill_number, title="", state=None, session_name=None):
     """
     Search for a bill by state + identifier on OpenStates.
     Returns the bill detail with actions, or None.
@@ -237,7 +234,8 @@ def search_bill_on_openstates(state_name, bill_number, title=""):
         "jurisdiction": state_name,
         "q": clean_num,
         "per_page": 8,
-        "include": "actions",
+        # Versions ride along in the same request, for the bill text link.
+        "include": ["actions", "versions"],
         "sort": "updated_desc",
         "created_since": RECENT_CREATED_SINCE,
     }
@@ -250,6 +248,15 @@ def search_bill_on_openstates(state_name, bill_number, title=""):
     for result in data["results"]:
         result_norm = normalize_bill_number(result.get("identifier", ""))
         if target_norm and result_norm != target_norm:
+            continue
+        # A reused number from another session is a different bill. Skip it
+        # when both sessions carry years and they don't overlap.
+        result_session = result.get("session", "")
+        if (
+            session_years(session_name, state)
+            and session_years(result_session, state)
+            and not same_session(state, session_name, result_session)
+        ):
             continue
 
         ratio, overlap = title_similarity_score(title, result.get("title", ""))
@@ -269,6 +276,23 @@ def search_bill_on_openstates(state_name, bill_number, title=""):
         return None
 
     return result
+
+
+def latest_version_url(detail):
+    """The latest dated version's text link, picked as the importer picks
+    it, or None when OpenStates lists no version. Only the versions are
+    passed, so the importer's fallback to a source page never applies: a
+    stored link is replaced only by a version."""
+    return bill_text_url({"versions": detail.get("versions") or []})
+
+
+def text_url_change(bill, detail):
+    """The new bill_text_url, or None when there is no version or the link
+    is unchanged."""
+    url = latest_version_url(detail)
+    if url and url != (bill.get("bill_text_url") or None):
+        return url
+    return None
 
 
 def get_bill_detail(openstates_id):
@@ -322,28 +346,38 @@ def main():
     supabase = create_client(url, key)
 
     # Fetch bills to refresh
-    query = supabase.table("processed_bills") \
-        .select("id, bill_id, state, bill_number, title, status, last_action, last_action_date, confidence_score, legiscan_url")
+    def bills_query(columns):
+        query = supabase.table("processed_bills").select(columns)
 
-    if not args.all:
-        query = query.gt("confidence_score", 0)
+        if not args.all:
+            query = query.gt("confidence_score", 0)
 
-    query = query.is_("skipped_reason", "null")
+        query = query.is_("skipped_reason", "null")
 
-    # Federal bills are refreshed by congress_monitor.py; OpenStates
-    # doesn't cover Congress, so searching would waste rationed calls.
-    query = query.neq("state", "US")
+        # Federal bills are refreshed by congress_monitor.py; OpenStates
+        # doesn't cover Congress, so searching would waste rationed calls.
+        query = query.neq("state", "US")
 
-    if args.state:
-        query = query.eq("state", args.state)
+        if args.state:
+            query = query.eq("state", args.state)
 
-    query = query.order("confidence_score", desc=True)
+        return query.order("confidence_score", desc=True)
 
-    result = query.execute()
+    columns = "id, bill_id, state, bill_number, session_name, title, status, last_action, last_action_date, confidence_score, legiscan_url"
+    try:
+        result = bills_query(columns + ", bill_text_url").execute()
+        track_text_url = True
+    except Exception as e:
+        if "column" not in str(e) and "PGRST" not in str(e):
+            raise
+        # Before migration 009 there is no bill_text_url to keep current.
+        print("Warning: processed_bills has no bill_text_url (migration 009); refreshing status only")
+        result = bills_query(columns).execute()
+        track_text_url = False
     bills = result.data[args.offset:args.offset + args.limit]
 
-    print(f"Bill Status Refresh")
-    print(f"===================")
+    print("Bill Status Refresh")
+    print("===================")
     print(f"Bills to refresh: {len(bills)} (of {len(result.data)} total, offset {args.offset})")
     if args.state:
         print(f"State filter: {args.state}")
@@ -366,7 +400,13 @@ def main():
 
         try:
             # Search for the bill on OpenStates by state + bill number
-            detail = search_bill_on_openstates(state_name, bn, bill.get("title", ""))
+            detail = search_bill_on_openstates(
+                state_name,
+                bn,
+                bill.get("title", ""),
+                state=state,
+                session_name=bill.get("session_name"),
+            )
 
             if not detail:
                 print("not found on OpenStates")
@@ -386,16 +426,20 @@ def main():
             old_date = normalize_action_date(bill.get("last_action_date", ""))
 
             stage_label = STAGE_LABELS.get(stage, stage)
+            new_text_url = text_url_change(bill, detail) if track_text_url else None
 
             if (
                 latest_action == old_action
                 and latest_action_date == old_date
                 and stage_label == (bill.get("status") or "")
+                and not new_text_url
             ):
                 print(f"{stage_label} (no change)")
                 skipped += 1
             else:
                 print(f"{stage_label} | {latest_action[:50]} ({latest_action_date})")
+                if new_text_url:
+                    print(f"    new text version: {new_text_url}")
 
                 if not args.dry_run:
                     update_data = {
@@ -403,6 +447,8 @@ def main():
                         "last_action_date": latest_action_date,
                         "status": stage_label,
                     }
+                    if new_text_url:
+                        update_data["bill_text_url"] = new_text_url
 
                     supabase.table("processed_bills") \
                         .update(update_data) \
@@ -425,7 +471,7 @@ def main():
             time.sleep(7)
 
     print()
-    print(f"Done!")
+    print("Done!")
     print(f"  Updated: {updated}")
     print(f"  No change: {skipped}")
     print(f"  Errors: {errors}")

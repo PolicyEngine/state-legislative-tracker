@@ -6,8 +6,17 @@ on:
       - main
 
 jobs:
+  # Every Modal deploy pre-renders pages from Supabase, so deploys share one
+  # group across workflows (publish-bill.yml, update-research-description.yml):
+  # one runs at a time, and a pending one starts after the running one ends,
+  # so it reads any publish write that came first. GitHub keeps one pending
+  # run per group and cancels an older pending one, which is safe because
+  # the newest deploy checks out the newest main and reads every row.
   deploy:
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-bill-deploy
+      cancel-in-progress: false
     steps:
       - name: Checkout code
         uses: actions/checkout@v6

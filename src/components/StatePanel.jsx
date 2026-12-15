@@ -7,6 +7,13 @@ import { colors, typography, spacing } from "../designTokens";
 import { track } from "../lib/analytics";
 import SessionFilterBar from "./SessionFilterBar";
 import {
+  billKey,
+  findProcessedValue,
+  indexProcessedBills,
+  parseResearchId,
+  researchBillKey,
+} from "../lib/researchId";
+import {
   ALL_ACTIVITY_SCOPE,
   ALL_YEARS,
   CURRENT_SCOPE,
@@ -89,14 +96,12 @@ const StatePanel = memo(({ stateAbbr, onBillSelect }) => {
       matchesYearFilter(bill, selectedYear, "last_action_date"),
   );
 
-  // Build lookup: normalized bill number -> stage from processed_bills
-  // Normalize: strip spaces, strip leading zeros after letter prefix (HB0290 -> HB290, S04487 -> S4487)
-  const normalizeBillNum = (s) => s.replace(/\s+/g, "").toUpperCase().replace(/([A-Z]+)0+(\d)/, "$1$2");
-  const stageByBill = {};
-  for (const pb of filteredPipelineBills) {
-    if (!pb.status) continue;
-    stageByBill[normalizeBillNum(pb.bill_number)] = pb.status;
-  }
+  // Stage from processed_bills, keyed by bill_id and by number and session, so
+  // a 2027 analysis never shows the stage of the 2026 bill with its number.
+  const stages = indexProcessedBills(
+    filteredPipelineBills.filter((pb) => pb.status),
+    (pb) => pb.status,
+  );
 
   // Separate research by status
   const published = filteredResearch.filter((r) => r.status === "published");
@@ -321,10 +326,12 @@ const StatePanel = memo(({ stateAbbr, onBillSelect }) => {
                       flexWrap: "wrap",
                     }}>
                       {(() => {
-                        // Look up legislative stage from pipeline data
-                        const billNum = normalizeBillNum(bill.bill || "");
-                        const billId = normalizeBillNum((bill.id || "").replace(/^[a-z]+-/, ""));
-                        const stage = stageByBill[billNum] || stageByBill[billId];
+                        // Look up legislative stage from pipeline data: by the
+                        // bill the research row names, its ID, then its title's number.
+                        const session = parseResearchId(bill.id)?.sessionSuffix ?? null;
+                        const stage =
+                          findProcessedValue(stages, bill.legiscanBillId, researchBillKey(bill.id)) ||
+                          findProcessedValue(stages, null, billKey(stateAbbr, bill.bill, session));
                         return stage ? <StageBadge stage={stage} /> : null;
                       })()}
                       {bill.status !== 'Published' && (

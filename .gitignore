@@ -36,3 +36,7 @@ charts/
 .env.local
 .env.*.local
 .vercel
+
+# Auto-encode run files (.github/workflows/auto-encode.yml)
+encode-in/
+encode-out/

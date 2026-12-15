@@ -5,6 +5,14 @@ import { useProcessedBills, StageBadge, BillActionModal, AnalysisRequestModal } 
 import { stateData } from "../data/states";
 import { colors, typography, spacing } from "../designTokens";
 import { BASE_PATH } from "../lib/basePath";
+import {
+  findBillResearch,
+  findProcessedValue,
+  indexBillResearch,
+  indexProcessedBills,
+  researchBillKey,
+  researchMatch,
+} from "../lib/researchId";
 
 // ============== Helpers ==============
 
@@ -158,27 +166,18 @@ export default function RedesignHome({ initialJurisdictionFilter }) {
   const [actionBill, setActionBill] = useState(null);
   const [requestBill, setRequestBill] = useState(null);
 
-  // STATE:BILLNUM → { researchId, state } lookup, so tracker rows can route to
-  // their scored analysis page (or open the request-analysis modal if unscored).
-  const billToResearchId = useMemo(() => {
-    const lookup = {};
-    for (const r of research) {
-      if (r.type !== "bill" || r.status === "in_review") continue;
-      const parts = r.id.split("-");
-      if (parts.length < 2) continue;
-      const state = parts[0].toUpperCase();
-      const num = parts.slice(1).join("").toUpperCase();
-      lookup[`${state}:${num}`] = { researchId: r.id, state };
-    }
-    return lookup;
-  }, [research]);
-
-  const normalizeBillNum = (n) =>
-    (n || "").replace(/\s+/g, "").replace(/^([A-Z]+)0+(\d)/, "$1$2").toUpperCase();
+  // Processed bill → { researchId, state }, so tracker rows can route to their
+  // scored analysis page (or open the request-analysis modal if unscored).
+  // Matches by research.legiscan_bill_id, then by number and session, so a
+  // 2026 analysis never claims the 2027 bill with the same number.
+  const researchIndex = useMemo(() => indexBillResearch(research), [research]);
+  const researchForBill = useCallback(
+    (bill) => researchMatch(findBillResearch(researchIndex, bill)),
+    [researchIndex],
+  );
 
   const handleTrackerRowClick = (bill) => {
-    const key = `${bill.state}:${normalizeBillNum(bill.bill_number)}`;
-    const match = billToResearchId[key];
+    const match = researchForBill(bill);
     // State and US bill analyses have dedicated pages (/:state/:id, /us/:id);
     // legacy state='all' dashboards do not.
     const isStateMatch = match && match.state !== "all" && match.state !== "federal";
@@ -191,40 +190,30 @@ export default function RedesignHome({ initialJurisdictionFilter }) {
     }
   };
 
-  // Map normalized "STATE:BILLNUM" → { year, lastActionDate } (from processed_bills).
-  // research.date is the PE scoring date, not the bill's session; the authoritative
-  // year and latest movement live on the processed_bills row.
-  const billMetaByKey = useMemo(() => {
-    const m = new Map();
-    for (const b of rawBills) {
-      if (!b.state || !b.bill_number) continue;
-      const num = b.bill_number.replace(/\s+/g, "").replace(/^([A-Z]+)0+(\d)/, "$1$2").toUpperCase();
-      const y = yearOfDate(b.last_action_date) || yearOfDate(b.introduced_date);
-      m.set(`${b.state.toUpperCase()}:${num}`, {
-        year: y,
-        lastActionDate: b.last_action_date || null,
-      });
-    }
-    return m;
-  }, [rawBills]);
+  // processed_bills row → { year, lastActionDate }, keyed by bill_id and by
+  // number and session (see findProcessedValue). research.date is the PE scoring
+  // date, not the bill's session; the authoritative year and latest movement
+  // live on the processed_bills row.
+  const billMeta = useMemo(
+    () => indexProcessedBills(rawBills, (b) => ({
+      year: yearOfDate(b.last_action_date) || yearOfDate(b.introduced_date),
+      lastActionDate: b.last_action_date || null,
+    })),
+    [rawBills],
+  );
 
   // Returns every year that's plausibly associated with this bill (empty if unknown).
   // Prefers the processed_bills join, falls back to every year mentioned in
   // session_name / last_action_date / date (NY-style biennial sessions contain two years).
   const billLegislativeYears = useCallback((researchItem) => {
-    const parts = researchItem.id.split("-");
-    if (parts.length >= 2) {
-      const state = parts[0].toUpperCase();
-      const num = parts.slice(1).join("").toUpperCase();
-      const joined = billMetaByKey.get(`${state}:${num}`);
-      if (joined?.year != null) return [joined.year];
-    }
+    const joined = findProcessedValue(billMeta, researchItem.legiscan_bill_id, researchBillKey(researchItem.id));
+    if (joined?.year != null) return [joined.year];
     return [
       ...yearsOfString(researchItem.session_name),
       ...yearsOfString(researchItem.last_action_date),
       ...yearsOfString(researchItem.date),
     ];
-  }, [billMetaByKey]);
+  }, [billMeta]);
 
   // Years that actually have data under the current jurisdiction — used to hide
   // empty session options (except the newest federal session and "all").
@@ -291,18 +280,14 @@ export default function RedesignHome({ initialJurisdictionFilter }) {
         if (years.length === 0) return true; // unknown-year bills stay visible
         return years.some((y) => sessionYears.has(y));
       })
-      .map((r) => {
-        const parts = r.id.split("-");
-        const key = parts.length >= 2 ? `${parts[0].toUpperCase()}:${parts.slice(1).join("").toUpperCase()}` : null;
-        return {
-          ...r,
-          impact: reformImpacts[r.id] || null,
-          lastActionDate: (key && billMetaByKey.get(key)?.lastActionDate) || null,
-        };
-      })
+      .map((r) => ({
+        ...r,
+        impact: reformImpacts[r.id] || null,
+        lastActionDate: findProcessedValue(billMeta, r.legiscan_bill_id, researchBillKey(r.id))?.lastActionDate || null,
+      }))
       .filter((r) => r.impact)
       .sort((a, b) => recencyKey(b).localeCompare(recencyKey(a)));
-  }, [research, reformImpacts, jurisdictionFilter, selectedState, sessionYears, billLegislativeYears, billMetaByKey]);
+  }, [research, reformImpacts, jurisdictionFilter, selectedState, sessionYears, billLegislativeYears, billMeta]);
 
 
   const docket = useMemo(() => {
@@ -360,21 +345,18 @@ export default function RedesignHome({ initialJurisdictionFilter }) {
             docket={docket}
             loading={billsLoading}
             onBillClick={handleTrackerRowClick}
-            billToResearchId={billToResearchId}
-            normalizeBillNum={normalizeBillNum}
+            researchForBill={researchForBill}
           />
           <MomentumCard
             momentum={momentum}
             isCurrentScope={effectiveSessionScope === "current"}
             onBillClick={handleTrackerRowClick}
-            billToResearchId={billToResearchId}
-            normalizeBillNum={normalizeBillNum}
+            researchForBill={researchForBill}
           />
           <EnactedCard
             bills={enacted}
             onBillClick={handleTrackerRowClick}
-            billToResearchId={billToResearchId}
-            normalizeBillNum={normalizeBillNum}
+            researchForBill={researchForBill}
           />
         </div>
         <RequestCta />
@@ -1295,7 +1277,7 @@ function ImpactRow({ rank, bill, last }) {
 
 // ============== Docket ==============
 
-function DocketCard({ docket, loading, onBillClick, billToResearchId, normalizeBillNum }) {
+function DocketCard({ docket, loading, onBillClick, researchForBill }) {
   const { pageRows: rows, page, totalPages, start, setPage } = usePagedRows(docket);
   const subtitle = `${docket.length} bill${docket.length === 1 ? "" : "s"}`;
   return (
@@ -1334,7 +1316,7 @@ function DocketCard({ docket, loading, onBillClick, billToResearchId, normalizeB
             bill={b}
             last={i === rows.length - 1}
             onClick={() => onBillClick(b)}
-            isScored={!!billToResearchId[`${b.state}:${normalizeBillNum(b.bill_number)}`]}
+            isScored={!!researchForBill(b)}
           />
         ))}
       </div>
@@ -1452,7 +1434,7 @@ function DocketRow({ bill, last, onClick, isScored }) {
 
 // ============== Enacted (Signed into Law) ==============
 
-function EnactedCard({ bills, onBillClick, billToResearchId, normalizeBillNum }) {
+function EnactedCard({ bills, onBillClick, researchForBill }) {
   const { pageRows, page, totalPages, start, setPage } = usePagedRows(bills);
   const subtitle = `${bills.length} bill${bills.length === 1 ? "" : "s"}`;
   return (
@@ -1478,7 +1460,7 @@ function EnactedCard({ bills, onBillClick, billToResearchId, normalizeBillNum })
               bill={b}
               last={i === pageRows.length - 1}
               onClick={() => onBillClick(b)}
-              isScored={!!billToResearchId[`${b.state}:${normalizeBillNum(b.bill_number)}`]}
+              isScored={!!researchForBill(b)}
             />
           ))
         )}
@@ -1564,7 +1546,7 @@ function EnactedRow({ bill, last, onClick, isScored }) {
 
 // ============== Momentum ==============
 
-function MomentumCard({ momentum, isCurrentScope, onBillClick, billToResearchId, normalizeBillNum }) {
+function MomentumCard({ momentum, isCurrentScope, onBillClick, researchForBill }) {
   const { pageRows, page, totalPages, start, setPage } = usePagedRows(momentum);
   return (
     <Card>
@@ -1593,7 +1575,7 @@ function MomentumCard({ momentum, isCurrentScope, onBillClick, billToResearchId,
               bill={b}
               last={i === pageRows.length - 1}
               onClick={() => onBillClick(b)}
-              isScored={!!billToResearchId[`${b.state}:${normalizeBillNum(b.bill_number)}`]}
+              isScored={!!researchForBill(b)}
             />
           ))
         )}

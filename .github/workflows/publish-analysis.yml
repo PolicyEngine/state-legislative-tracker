@@ -10,6 +10,11 @@ on:
         description: "Path to the analysis JSON (e.g. analyses/us-hr904.json)"
         required: true
         type: string
+      allow_dataset_change:
+        description: "Replace a stored score computed on another dataset (a stored score otherwise keeps its dataset)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   publish:
@@ -30,4 +35,8 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-        run: python scripts/publish_analysis.py "${{ inputs.artifact }}"
+          ARTIFACT: ${{ inputs.artifact }}
+          ALLOW_DATASET_CHANGE: ${{ inputs.allow_dataset_change && 'yes' || '' }}
+        run: |
+          python scripts/publish_analysis.py "$ARTIFACT" \
+            ${ALLOW_DATASET_CHANGE:+--allow-dataset-change}

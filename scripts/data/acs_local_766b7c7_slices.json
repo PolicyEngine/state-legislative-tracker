@@ -1,0 +1,270 @@
+{
+ "release": "populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z",
+ "source_file": {
+  "repo": "policyengine/populace-us",
+  "path": "releases/microcosm-us-2024-local/populace-us-2024-buildo-acs-local-766b7c7-20261017T030317Z/populace_us_2024_acs_local.h5",
+  "revision": "28f355b8931d14fd9705ebe818554f578f1719d6",
+  "sha256": "3ce781c440a7f933b1d952ff4e9d9f65f4698c64b94d2fad165af0c662838d6c"
+ },
+ "modal_volume": "cpid-populace-slices",
+ "path_template": "766b7c7/{state}.h5",
+ "built_by": "child-poverty-impact-dashboard scripts/build_populace_state_slices.py (policyengine-us 2.2.1, weights unchanged)",
+ "checked": "2026-12-01: the 51 slices hold the release's 1,586,908 households; KS loads under policyengine-us 2.156.9 once parent_1_id/parent_2_id are filled",
+ "slices": {
+  "AK": {
+   "sha256": "5661a894f5d63956f6737be3d2b5dfda4e40da2d4e1655ea704ef2d4799f0769",
+   "households": 3899,
+   "bytes": 32951580
+  },
+  "AL": {
+   "sha256": "c52818253b566b67eb52cce2ab0e69d47cd6458fe2582314fcc114c097a68c79",
+   "households": 26511,
+   "bytes": 172784800
+  },
+  "AR": {
+   "sha256": "13def20c26faacbd519014eac01fd7f53c1fe7a05d61a9500fbb36bd3066f4ea",
+   "households": 15887,
+   "bytes": 109255871
+  },
+  "AZ": {
+   "sha256": "3288d66c6a5610069e894c5eb3118b416256d1d1ad1925b9aaa7c3b964b06bc2",
+   "households": 35022,
+   "bytes": 241100144
+  },
+  "CA": {
+   "sha256": "1e4f06118b4a99a2ae05b1159e24b7b207f1a5a87fad2977971ac1695a4f44ef",
+   "households": 162907,
+   "bytes": 1217997926
+  },
+  "CO": {
+   "sha256": "de47301b005023a431ca989b9fa5924ec2266f4ffccf20bc73e03b3d6c7a9603",
+   "households": 30033,
+   "bytes": 202582727
+  },
+  "CT": {
+   "sha256": "d685cace2e33c049ccdec0109cade2b627309c3a4a8f86de20db48631068a59a",
+   "households": 18356,
+   "bytes": 125592597
+  },
+  "DC": {
+   "sha256": "d74185f144b3284c88fa7ad8d5f3a9f641a6ff8ae9d88cc0b61398e9c5d5dbd0",
+   "households": 4221,
+   "bytes": 29174300
+  },
+  "DE": {
+   "sha256": "49be35d465d511fa4d70638f87e99367bfc196a37371812e501b9e5c3421e226",
+   "households": 5587,
+   "bytes": 43533117
+  },
+  "FL": {
+   "sha256": "8a3a3a3ff458f357ce07ccf835dfd2464e92e13afb5d612d2b4e74f684a0be6a",
+   "households": 99746,
+   "bytes": 664110585
+  },
+  "GA": {
+   "sha256": "cc24db103ab85852faf46df38ca1e441e9424ff1bbecec0a729c46489fb5419a",
+   "households": 50222,
+   "bytes": 346669543
+  },
+  "HI": {
+   "sha256": "5e0632a86409a2763067aaa332a0471f3d9b4b565a0a4281a18cc3462b578d91",
+   "households": 6787,
+   "bytes": 58286309
+  },
+  "IA": {
+   "sha256": "cf64018c121aa13b674340a269d8bb0ed1f9af4593e37b30bdeebc57b252eded",
+   "households": 17103,
+   "bytes": 113972048
+  },
+  "ID": {
+   "sha256": "0b8b2096f047316ba7ee1ed284fc5256807aa84f72712bf51d5fbc6d0cee5912",
+   "households": 9670,
+   "bytes": 73812545
+  },
+  "IL": {
+   "sha256": "be69c9147d56c607bce4bde6f9af35ac9deb9755506f2e88a89ec5f093356b25",
+   "households": 59543,
+   "bytes": 402270300
+  },
+  "IN": {
+   "sha256": "423fe7c37079d16446e934702c3b203eea0d08e122a5ee4adf67124f3598415c",
+   "households": 33205,
+   "bytes": 226779018
+  },
+  "KS": {
+   "sha256": "3b8e3524d16f4675c43bfcbd19e21938e42ab233acc9a7f7446a6aa2df608359",
+   "households": 15107,
+   "bytes": 104134089
+  },
+  "KY": {
+   "sha256": "f897709e8937a0c96b0fe066303ae9d4598ea589be28737da221660c528113bd",
+   "households": 22675,
+   "bytes": 153060395
+  },
+  "LA": {
+   "sha256": "7259c0fd06ff8e0514964b9a67521c9091b14715ab43237875be749f795c9f02",
+   "households": 22440,
+   "bytes": 149371446
+  },
+  "MA": {
+   "sha256": "08c424765ef01391d7645898da7b199f3d74878fc8ef391a84ab19e9b38552cd",
+   "households": 36491,
+   "bytes": 241528110
+  },
+  "MD": {
+   "sha256": "e6d28d741a1bc79d89ad4e02ef8aca9d24523cc62f703b0c960301306baf411a",
+   "households": 28394,
+   "bytes": 201901289
+  },
+  "ME": {
+   "sha256": "4353bbe056dc04c6ce4421da0228062080da5bca8bfc1a02785b7196330830a9",
+   "households": 8205,
+   "bytes": 55834150
+  },
+  "MI": {
+   "sha256": "b13cec5c497e484fb4fff8ecc541576f8d9dba5aafd89b22179bab2e62113d76",
+   "households": 48666,
+   "bytes": 322395915
+  },
+  "MN": {
+   "sha256": "1fcf4b3f04e36f5eb9ba3c1f50d4136a1f3e7a917824b2cb5254a251df987cfc",
+   "households": 28293,
+   "bytes": 190939977
+  },
+  "MO": {
+   "sha256": "26fccff1db7c9b727c168b1e0a4a0b4af9e3fcb96b2d7464267f5146e660b287",
+   "households": 31207,
+   "bytes": 209642600
+  },
+  "MS": {
+   "sha256": "328ba8099ee963091aebf72597b4884a5b7d60cace4b85584b4b0d6df2f9236d",
+   "households": 14888,
+   "bytes": 101895981
+  },
+  "MT": {
+   "sha256": "4052c1583b25402ec2162c58c0a5a61ed2d58be869b9b0c115549203c09fdc11",
+   "households": 6039,
+   "bytes": 44999688
+  },
+  "NC": {
+   "sha256": "977fcca174c56fc0419b60f18105e803e6bc1572518cb6abf2a10b23db66080b",
+   "households": 55284,
+   "bytes": 356216439
+  },
+  "ND": {
+   "sha256": "3a763c898412c7883bfec1068d090e88eb72fe388b688ee3e69b9f1d92a88ef6",
+   "households": 4718,
+   "bytes": 35808818
+  },
+  "NE": {
+   "sha256": "2e472f635b65694eb16fc13948e22e2951a11e743d1f13f6c4b0b29b3409afbb",
+   "households": 10177,
+   "bytes": 73975399
+  },
+  "NH": {
+   "sha256": "7ebc2ee7d8d1c5d9331938a9afe0c7e43c1e3efbbf03de459d53c5f72d4ae161",
+   "households": 7603,
+   "bytes": 55054719
+  },
+  "NJ": {
+   "sha256": "cb1cfa179457982f9f7eed777e0c731237c4c698962256eb67a382f8c5d574e1",
+   "households": 40989,
+   "bytes": 298097364
+  },
+  "NM": {
+   "sha256": "48687542132ca99275d744f9cb36603f468cc8e15bbc218b3da96ce2269076d0",
+   "households": 10436,
+   "bytes": 74730960
+  },
+  "NV": {
+   "sha256": "9e796c0f9f678e4645e09cba196bb1efcc35c5254bee2511b37e364b8b20040c",
+   "households": 14334,
+   "bytes": 106796721
+  },
+  "NY": {
+   "sha256": "b3ae7467cccf661b6a192d5c9d6a2359f56fb8823da274938f1da6e07c9d604a",
+   "households": 98348,
+   "bytes": 659315989
+  },
+  "OH": {
+   "sha256": "c407f64e4cee0b435c9093f4ea29bfd4f4d81f8bae78ce0c9a30bea156c157fd",
+   "households": 57871,
+   "bytes": 381513683
+  },
+  "OK": {
+   "sha256": "dcd567cbea2efb77ce8cbc0c9039e171a89905f34dbc14845ada715dd6a6a050",
+   "households": 18618,
+   "bytes": 129049794
+  },
+  "OR": {
+   "sha256": "d05484b820eb41ef11d0ab7fc3acdab986be667b3b25693c1abd6e26e3d446d4",
+   "households": 21722,
+   "bytes": 146206961
+  },
+  "PA": {
+   "sha256": "5e693948f11429273e9c369963ec41756bc640441574785d355a7944352af5cc",
+   "households": 64981,
+   "bytes": 434259144
+  },
+  "RI": {
+   "sha256": "646568531c07674f0e064d21aa883c028a306430cf68ae4c2e6b83343acb00a7",
+   "households": 5812,
+   "bytes": 42635782
+  },
+  "SC": {
+   "sha256": "ecc0e0d4ca242e31768cec2703c5e2c1a2c17d8bbf59c1e4af06a7d365c0b126",
+   "households": 27573,
+   "bytes": 181434351
+  },
+  "SD": {
+   "sha256": "33c29524da529f2912a23c499c475e4bb56a28a533551ddced53928d695d6de5",
+   "households": 5270,
+   "bytes": 40472357
+  },
+  "TN": {
+   "sha256": "28c3c16428b74cfe45b11416390293cb2658a8e073dd78ae269da032c632df67",
+   "households": 34709,
+   "bytes": 237273068
+  },
+  "TX": {
+   "sha256": "2f57f4ddf79c8ea69e9da2fa13b01bec4f91f4921d442d15bb6f963b1729646f",
+   "households": 125775,
+   "bytes": 893902504
+  },
+  "UT": {
+   "sha256": "b8cf6cd06fafe6e4db98236f21b35abb4d0ca66ae7b21847b4d505e850a5582a",
+   "households": 14524,
+   "bytes": 120685420
+  },
+  "VA": {
+   "sha256": "af226721b0ff08a5dd16697efe3e1f1b979c7c571fa58ecac64b8fc6b81ee1b4",
+   "households": 41704,
+   "bytes": 282965899
+  },
+  "VT": {
+   "sha256": "3f63697f796fc62bcb5093688c08241a68c6dd8ec10ff25dad67906ef156a896",
+   "households": 3888,
+   "bytes": 29674098
+  },
+  "WA": {
+   "sha256": "7d070115150bc8f7b8bc20eb983090560598ea386f09c58a213471cb313b6295",
+   "households": 37934,
+   "bytes": 262367986
+  },
+  "WI": {
+   "sha256": "c29c00d4c6575a441c15446405224aaf194b58e876f757066a809520c1c1c3f7",
+   "households": 30565,
+   "bytes": 203185207
+  },
+  "WV": {
+   "sha256": "56d2352aacfc4a9021ea349c270ecb9ef9d6bd982d55e0b7fd2a9dcafa4219e2",
+   "households": 9612,
+   "bytes": 67271445
+  },
+  "WY": {
+   "sha256": "edb8a61a07c8faf516e43111ade9dc719b93ee12523459ae28f60ff3cfd18aee",
+   "households": 3357,
+   "bytes": 28308819
+  }
+ }
+}
