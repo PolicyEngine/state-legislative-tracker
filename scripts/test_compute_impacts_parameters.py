@@ -20,6 +20,7 @@ import compute_impacts as ci  # noqa: E402
 
 SINGLE_SCHEDULE = "gov.states.ga.tax.income.main.single"
 FLAT_RATE = "gov.states.ga.tax.income.main.flat_rate"
+JOINT_STANDARD_DEDUCTION = "gov.states.ga.tax.income.deductions.standard.JOINT"
 AMT_SCHEDULE = "gov.irs.income.amt.brackets"
 # A name the model lacks: "single" misspelled.
 MISSPELLED = "gov.states.ga.tax.income.main.singel[0].rate"
@@ -43,12 +44,14 @@ def test_scoring_finds_each_parameter_by_the_models_own_name(model):
         f"{SINGLE_SCHEDULE}[1].rate": {"2027": 0.03},
         f"{AMT_SCHEDULE}[0].rate": {"2027-01-01.2027-12-31": 0.3},
         FLAT_RATE: {"2027-01-01": 0.0449},
+        JOINT_STANDARD_DEDUCTION: {"2027": 30_000},
     }
     reformed = ci.create_reform_class(reform_params)(model)
     assert ci.baseline_parameter_values(model.parameters, reform_params) == {
         f"{SINGLE_SCHEDULE}[1].rate": {"2027": 0.02},
         f"{AMT_SCHEDULE}[0].rate": {"2027-01-01.2027-12-31": 0.26},
         FLAT_RATE: {"2027-01-01": 0.0519},
+        JOINT_STANDARD_DEDUCTION: {"2027": 24_000},
     }
     assert ci.baseline_parameter_values(reformed.parameters, reform_params) == reform_params
 
@@ -60,6 +63,15 @@ def test_a_reform_name_the_model_lacks_stops_scoring_and_names_it(model):
     # policyengine-core's own error.
     assert stopped.type is ValueError
     assert "Could not find the parameter" in str(stopped.value)
+
+
+def test_a_reform_name_that_is_not_one_parameter_stops_scoring_and_names_it(model):
+    # A scale has no single value to set.
+    reform = ci.create_reform_class({SINGLE_SCHEDULE: {"2027": 0.01}})
+    with pytest.raises(Exception, match=re.escape(SINGLE_SCHEDULE)) as stopped:
+        reform(model)
+    assert stopped.type is ValueError
+    assert "not a single parameter" in str(stopped.value)
 
 
 def test_a_baseline_value_for_a_name_the_model_lacks_stops_and_names_it(model_parameters):

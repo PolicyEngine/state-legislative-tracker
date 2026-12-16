@@ -3,10 +3,10 @@ compare_estimates.py). Everything is mocked: no network, no credential.
 
     uv run --with pytest --with requests --with pyyaml pytest scripts/test_score_via_api.py
 
-test_current_law_for_a_name_the_model_lacks_stops_the_run_and_names_it reads
-current law through compute_impacts.py from a small policyengine-core
-parameter tree (model_parameters in scripts/conftest.py), so it also needs
---with numpy --with python-dotenv --with policyengine-core.
+The two test_current_law_for_a_name_the_model_lacks_... tests read current
+law through compute_impacts.py from a small policyengine-core parameter tree
+(model_parameters in scripts/conftest.py), so they also need --with numpy
+--with python-dotenv --with policyengine-core.
 """
 
 import builtins
@@ -1033,6 +1033,21 @@ def test_current_law_for_a_name_the_model_lacks_stops_the_run_and_names_it(
     # Without policyengine-us, baseline_params is still left empty.
     monkeypatch.setattr(sv, "_model_parameters", lambda: None)
     assert sv.baseline_values(reform) is None
+
+
+def test_current_law_for_a_name_the_model_lacks_stops_the_run_before_scoring(
+    monkeypatch, tmp_path, model_parameters
+):
+    misspelled = "gov.states.ga.tax.income.main.singel[0].rate"
+    reform_file = tmp_path / "reform.json"
+    reform_file.write_text(json.dumps({**REFORM, "reform": {misspelled: {"2027": 0.01}}}))
+    monkeypatch.setattr(sv, "_model_parameters", lambda: model_parameters)
+    api = FakeAPI()
+    _cli(monkeypatch, api)
+    with pytest.raises(ValueError, match=re.escape(misspelled)):
+        sv.main(["--reform-json", str(reform_file), "--year", "2027"])
+    # No policy or economy run is made for a bill whose name the model lacks.
+    assert api.calls == []
 
 
 def test_a_rerun_points_the_bills_team_report_at_the_new_numbers():
