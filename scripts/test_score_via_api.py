@@ -2,12 +2,18 @@
 compare_estimates.py). Everything is mocked: no network, no credential.
 
     uv run --with pytest --with requests --with pyyaml pytest scripts/test_score_via_api.py
+
+test_current_law_for_a_name_the_model_lacks_stops_the_run_and_names_it reads
+current law through compute_impacts.py from a small policyengine-core
+parameter tree (model_parameters in scripts/conftest.py), so it also needs
+--with numpy --with python-dotenv --with policyengine-core.
 """
 
 import builtins
 import copy
 import inspect
 import json
+import re
 import sys
 import types
 import uuid
@@ -1013,6 +1019,20 @@ def test_an_enacted_bill_scores_over_its_baseline_policy():
     assert sv.baseline_values(reform) == {
         "gov.states.ga.tax.income.main.flat_rate": {"2027": 0.0519}
     }
+
+
+def test_current_law_for_a_name_the_model_lacks_stops_the_run_and_names_it(
+    monkeypatch, model_parameters
+):
+    misspelled = "gov.states.ga.tax.income.main.singel[0].rate"
+    reform = {**REFORM, "reform": {misspelled: {"2027": 0.01}}}
+    monkeypatch.setattr(sv, "_model_parameters", lambda: model_parameters)
+    with pytest.raises(Exception, match=re.escape(misspelled)) as stopped:
+        sv.baseline_values(reform)
+    assert stopped.type is ValueError
+    # Without policyengine-us, baseline_params is still left empty.
+    monkeypatch.setattr(sv, "_model_parameters", lambda: None)
+    assert sv.baseline_values(reform) is None
 
 
 def test_a_rerun_points_the_bills_team_report_at_the_new_numbers():

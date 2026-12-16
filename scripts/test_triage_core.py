@@ -230,8 +230,12 @@ def test_parameter_index_reads_nested_parameters_and_scales(tmp_path):
     breakdowns = {path for path, desc in index if tc.BREAKDOWN_MARK in desc}
     assert tc.is_known_parameter("gov.states.ga.tax.income.deductions.standard.JOINT", known, breakdowns)
     assert not tc.is_known_parameter("gov.states.ga.tax.income.exemptions.personal.JOINT", known, breakdowns)
-    assert tc.is_known_parameter("gov.states.ga.tax.income.main.single.brackets[2].rate", known)
     assert tc.is_known_parameter("gov.states.ga.tax.income.main.single[0].threshold", known)
+    # A bracket only as the model names it: the older form is refused.
+    assert not tc.is_known_parameter("gov.states.ga.tax.income.main.single.brackets[2].rate", known)
+    # A scale that is itself called brackets keeps that step in its name.
+    amt = "gov.irs.income.amt.brackets"
+    assert tc.is_known_parameter(f"{amt}[0].rate", known | {amt})
     assert not tc.is_known_parameter("gov.states.ga.tax.income.main.married[0].rate", known)
     assert tc.parameter_index("CO", root=tmp_path) == []
     assert "unavailable" in tc.format_index([], "GA")
