@@ -65,7 +65,7 @@ Search policyengine-us GitHub for the corresponding parameters:
    | Policy Type | Parameter Path |
    |-------------|----------------|
    | Income tax rate (flat) | `gov.states.{state}.tax.income.rate` |
-   | Income tax rates (graduated) | `gov.states.{state}.tax.income.rates[N].rate`, `rates.{filing}[N].rate` or `main.{filing}[N].rate`, by state |
+   | Income tax rates (graduated) | `gov.states.{state}.tax.income.rates[N].rate`, `rates.{filing}[N].rate`, `main.{filing}[N].rate` or `rate[N].rate` (DE, MS, RI), by state; check the state's parameters, since a few use other layouts |
    | EITC match | `gov.states.{state}.tax.income.credits.earned_income.eitc_fraction` |
    | CTC | `gov.states.{state}.tax.income.credits.ctc.*` |
    | Standard deduction | `gov.states.{state}.tax.income.deductions.standard.*` |

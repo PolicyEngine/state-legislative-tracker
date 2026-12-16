@@ -24,10 +24,12 @@ Use the `policyengine-us-skill` for parameter knowledge. Key patterns:
 **State Income Tax Rates**:
 ```
 gov.states.{state}.tax.income.rate                      # Flat rate states (UT)
+gov.states.{state}.tax.income.rate[N].rate              # Graduated rate states whose rate is a scale (DE, MS, RI)
 gov.states.{state}.tax.income.rates[N].rate             # Graduated rate states (SC)
 gov.states.{state}.tax.income.rates[N].threshold        # Bracket thresholds (SC)
 gov.states.{state}.tax.income.main.{filing}[N].rate     # Per-filing-status rates (GA)
 gov.states.{state}.tax.income.rates.{filing}[N].rate    # Per-filing-status rates under rates (CA)
+# A few states use other layouts (AR, IA, KS, LA, MA): check the state's tax.income parameters
 ```
 
 **Filing statuses for bracket parameters**: `single`, `joint`, `separate`, `surviving_spouse`, `head_of_household`
