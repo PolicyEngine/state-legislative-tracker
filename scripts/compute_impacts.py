@@ -417,20 +417,6 @@ def get_builtin_reform(reform_name: str):
         raise ValueError(f"Could not find reform class in {module_path}")
 
 
-def _resolve_parameter(params, param_path: str):
-    """Walk a parameter path, including array indices like "brackets[0]"."""
-    import re
-
-    param = params
-    for part in param_path.split("."):
-        match = re.match(r"(\w+)\[(\d+)\]", part)
-        if match:
-            param = getattr(param, match.group(1))[int(match.group(2))]
-        else:
-            param = getattr(param, part)
-    return param
-
-
 def _period_start(period: str) -> str:
     """The start date of a reform_params period key."""
     if "." in period and len(period) > 10:
@@ -447,28 +433,29 @@ def _plain(value):
     return value
 
 
-def baseline_parameter_values(baseline, reform_params: dict) -> dict:
+def baseline_parameter_values(parameters, reform_params: dict) -> dict:
     """Each reform parameter's value under the baseline the run used.
 
-    Same shape as reform_params, {path: {period: value}}, read at the start of
-    each period the reform sets. For a bill still in the legislature that is
-    current law; for an enacted bill scored with baseline_json it is the
-    prior-law counterfactual — the only record of what the bill changed once
-    policyengine-us includes it. Stored as reform_impacts.baseline_params.
+    ``parameters`` is that baseline's parameter tree (a tax-benefit system's
+    ``.parameters``). Same shape as reform_params, {path: {period: value}},
+    read at the start of each period the reform sets. For a bill still in
+    the legislature that is current law; for an enacted bill scored with
+    baseline_json it is the prior-law counterfactual — the only record of
+    what the bill changed once policyengine-us includes it. Stored as
+    reform_impacts.baseline_params.
+
+    Each name is the model's own, found with policyengine-core's
+    ``get_child``: a name the model lacks raises its ValueError ("Could not
+    find the parameter ..."), and a name that isn't a single parameter (a
+    scale or a node) raises a ValueError that says so. Both hold the name.
     """
-    params = baseline.tax_benefit_system.parameters
     values = {}
     for param_path, periods in reform_params.items():
         if param_path.startswith("_"):
             continue
-        try:
-            param = _resolve_parameter(params, param_path)
-        except (AttributeError, IndexError):
-            print(f"    Baseline value skipped (no such parameter): {param_path}")
-            continue
+        param = parameters.get_child(param_path)
         if not callable(param) or not hasattr(param, "values_list"):
-            print(f"    Baseline value skipped (not a single parameter): {param_path}")
-            continue
+            raise ValueError(f"{param_path} is not a single parameter in the model")
         keys = periods.keys() if isinstance(periods, dict) else ["2026-01-01.2100-12-31"]
         values[param_path] = {key: _plain(param(_period_start(key))) for key in keys}
     return values
@@ -477,11 +464,14 @@ def baseline_parameter_values(baseline, reform_params: dict) -> dict:
 def create_reform_class(reform_params: dict):
     """Create a PolicyEngine Reform class from parameter dict.
 
+    Each parameter is named as the model names it, and found with
+    policyengine-core's get_child, so a name the model lacks stops the run
+    with get_child's ValueError, which holds the name.
+
     Special keys:
     - _use_reform: Name of a built-in policyengine-us reform to apply
     - _skip_params: List of parameter prefixes to skip (handled by built-in reform)
     """
-    import re
     from policyengine_core.reforms import Reform
     from policyengine_core.periods import instant
 
@@ -505,19 +495,7 @@ def create_reform_class(reform_params: dict):
 
     def modify_params(params):
         for param_path, values in filtered_params.items():
-            param = params
-            # Split path and handle array indices like "brackets[0]"
-            parts = param_path.split(".")
-            for part in parts:
-                # Check for array index notation: "brackets[0]"
-                match = re.match(r"(\w+)\[(\d+)\]", part)
-                if match:
-                    attr_name = match.group(1)
-                    index = int(match.group(2))
-                    # Get the list attribute and index into it
-                    param = getattr(param, attr_name)[index]
-                else:
-                    param = getattr(param, part)
+            param = params.get_child(param_path)
             for period, value in values.items():
                 if "." in period and len(period) > 10:
                     start_str, stop_str = period.split(".")
@@ -1391,7 +1369,9 @@ Examples:
                 state_dataset=state_dataset,
             )
             # What the bill changes each parameter FROM, under the baseline used.
-            baseline_params = baseline_parameter_values(baseline, reform["reform"])
+            baseline_params = baseline_parameter_values(
+                baseline.tax_benefit_system.parameters, reform["reform"]
+            )
 
             # Compute all impacts
             print("  [2/6] Computing budgetary impact...")

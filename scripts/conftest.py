@@ -4,8 +4,9 @@ import pytest
 
 # A small part of policyengine-us's parameter tree, as YAML files laid out as
 # the model lays out its own: Georgia's single-filer income tax scale, its
-# flat rate, and a scale that is itself called brackets, whose first rate the
-# model names gov.irs.income.amt.brackets[0].rate.
+# flat rate, and the alternative minimum tax's scale, which is itself called
+# brackets, so the model names its first rate with the step "brackets" and
+# the index 0 after "amt".
 MODEL_PARAMETER_FILES = {
     "gov/states/ga/tax/income/main/single.yaml": (
         "description: Georgia single-filer income tax brackets.\n"

@@ -250,15 +250,14 @@ def _load_yaml(text: str):
 
 
 def is_known_parameter(path: str, known: set[str], breakdowns: set[str] = frozenset()) -> bool:
-    """A listed parameter, a bracket of a listed scale (…brackets[2].rate or
-    …[2].rate), or a category of a listed breakdown (….JOINT)."""
+    """A listed parameter, a bracket of a listed scale as the model names it
+    (…[2].rate after the scale's own name, which may itself be "brackets"),
+    or a category of a listed breakdown (….JOINT)."""
     if path in known:
         return True
     match = _BRACKET_PATH.match(path)
-    if match:
-        base = match.group(1)
-        if base in known or base.removesuffix(".brackets") in known:
-            return True
+    if match and match.group(1) in known:
+        return True
     parts = path.split(".")
     return any(".".join(parts[:i]) in breakdowns for i in range(len(parts) - 1, 0, -1))
 

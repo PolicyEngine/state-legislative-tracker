@@ -135,8 +135,10 @@ def classify_reform(reform_params: dict, provisions: list | None = None) -> dict
             "thresholds": thresholds,
         }
 
-    # General income tax rate / bracket reforms
-    if "tax.income" in combined and ("rate" in combined or "bracket" in combined):
+    # General income tax rate / bracket reforms: a bracket is named scale[N]
+    if "tax.income" in combined and (
+        "rate" in combined or "[" in param_keys or "bracket" in prov_text
+    ):
         return {
             "archetype": "Single filer, no children",
             "adults": [40],

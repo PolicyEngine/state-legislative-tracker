@@ -9,9 +9,8 @@ POST /us/household with the situation, then GET
 an enacted bill's baseline policy) and under the bill's policy. The numbers
 are then the ones "Open in the household builder" recomputes, from the model
 version score_via_api.py scores the bill with. The policies are made from
-score_via_api.policy_data, so a bill that changes tax brackets needs
-policyengine-us installed, as scoring does, to read each bracket's name in
-the model.
+score_via_api.policy_data, which sends each stored parameter name as it is:
+the model's own name, which the API checks.
 
 Spec file: a JSON list of 1-3 households, chosen for the bill in /encode-bill:
 
