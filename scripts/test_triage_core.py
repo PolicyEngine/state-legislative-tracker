@@ -189,6 +189,15 @@ def test_refusal_and_truncation_raise():
         tc.triage_bill(client_returning(cut), BILL, INDEX, None)
 
 
+def test_the_prompt_says_how_to_name_a_bracket_of_a_listed_scale():
+    # is_known_parameter keeps a bracket only as the model names it, so the
+    # model must be told that form: the scale's path, then [N] counted from 0.
+    scale = "gov.states.ga.tax.income.main.single"
+    example = f"{scale}[2].rate"
+    assert example in tc.SYSTEM_PROMPT
+    assert tc.is_known_parameter(example, {scale})
+
+
 def test_parameter_index_reads_nested_parameters_and_scales(tmp_path):
     base = tmp_path / "gov" / "states" / "ga" / "tax" / "income"
     (base / "main").mkdir(parents=True)
@@ -230,8 +239,12 @@ def test_parameter_index_reads_nested_parameters_and_scales(tmp_path):
     breakdowns = {path for path, desc in index if tc.BREAKDOWN_MARK in desc}
     assert tc.is_known_parameter("gov.states.ga.tax.income.deductions.standard.JOINT", known, breakdowns)
     assert not tc.is_known_parameter("gov.states.ga.tax.income.exemptions.personal.JOINT", known, breakdowns)
-    assert tc.is_known_parameter("gov.states.ga.tax.income.main.single.brackets[2].rate", known)
     assert tc.is_known_parameter("gov.states.ga.tax.income.main.single[0].threshold", known)
+    # A bracket only as the model names it: the older form is refused.
+    assert not tc.is_known_parameter("gov.states.ga.tax.income.main.single.brackets[2].rate", known)
+    # A scale that is itself called brackets keeps that step in its name.
+    amt = "gov.irs.income.amt.brackets"
+    assert tc.is_known_parameter(f"{amt}[0].rate", known | {amt})
     assert not tc.is_known_parameter("gov.states.ga.tax.income.main.married[0].rate", known)
     assert tc.parameter_index("CO", root=tmp_path) == []
     assert "unavailable" in tc.format_index([], "GA")

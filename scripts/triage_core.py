@@ -109,7 +109,7 @@ Score MODELABILITY 0-100:
 - 0-19 not_modelable: administrative, procedural, enforcement, or outside household tax-and-benefit scope. That includes corporate, business, windfall and excise taxes, tariffs, local property tax levies and assessments, benefit-fraud procedures, occupation-specific rules, theft or casualty losses, niche credits (conservation, long-term care), disaster-specific relief, and trust taxation.
 Adding a bracket is structural (50-79) even though brackets are parameters. A new credit is structural. Exempting overtime or tips is structural (a new exclusion variable).
 
-List CANDIDATE_PARAMETERS: the parameter paths, copied exactly from the list, that the bill would change. Leave it empty when no listed parameter fits or the list is unavailable. Never invent a path.
+List CANDIDATE_PARAMETERS: the parameter paths, copied exactly from the list, that the bill would change. Name a bracket of a listed scale by the scale's path, its index counted from 0 in square brackets, and the field, for example gov.states.ga.tax.income.main.single[2].rate or gov.states.ga.tax.income.main.single[2].threshold. Leave it empty when no listed parameter fits or the list is unavailable. Never invent a path.
 
 Judge BREADTH: broad (most filers or most benefit recipients in the state), targeted (a defined group such as families with children, seniors or low-income workers), or niche (a small group).
 Judge FISCAL size from the text: large (roughly $100 million a year or more for a state, $10 billion for federal), medium, small, or unknown when the text gives no basis.
@@ -250,15 +250,14 @@ def _load_yaml(text: str):
 
 
 def is_known_parameter(path: str, known: set[str], breakdowns: set[str] = frozenset()) -> bool:
-    """A listed parameter, a bracket of a listed scale (…brackets[2].rate or
-    …[2].rate), or a category of a listed breakdown (….JOINT)."""
+    """A listed parameter, a bracket of a listed scale as the model names it
+    (…[2].rate after the scale's own name, which may itself be "brackets"),
+    or a category of a listed breakdown (….JOINT)."""
     if path in known:
         return True
     match = _BRACKET_PATH.match(path)
-    if match:
-        base = match.group(1)
-        if base in known or base.removesuffix(".brackets") in known:
-            return True
+    if match and match.group(1) in known:
+        return True
     parts = path.split(".")
     return any(".".join(parts[:i]) in breakdowns for i in range(len(parts) - 1, 0, -1))
 

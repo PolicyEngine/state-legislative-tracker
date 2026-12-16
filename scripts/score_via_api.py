@@ -78,10 +78,12 @@ also need SUPABASE_URL and SUPABASE_KEY. They can be set in .env.local or
 .env. A reform that names a built-in policyengine-us reform (_use_reform)
 has no Public API form and is refused: score it with compute_impacts.py.
 Scoring through API v2 also needs numpy, pyyaml and python-dotenv, since it
-reads compute_impacts.py's list of state datasets. A reform that names a
-bracket (a "brackets[N]" step) needs policyengine-us installed, through
-either API, to read the bracket's name in the model (model_parameter_name),
-and compute_impacts.py's own needs (numpy, pyyaml, python-dotenv).
+reads compute_impacts.py's list of state datasets. Each parameter goes to
+the API under its stored name, which is the model's own; the API refuses a
+name the model lacks. Reading current law for baseline_params (a bill with
+no baseline policy) needs policyengine-us installed, with compute_impacts.py's
+own needs (numpy, pyyaml, python-dotenv), and a name the model lacks then
+stops the run. Without policyengine-us, baseline_params is left empty.
 """
 
 from __future__ import annotations
@@ -116,9 +118,6 @@ INTRA_LABELS = {
     "Lose more than 5%": "loseMore5Pct",
 }
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-# A step into a scale's list of brackets, as compute_impacts walks a
-# stored name (schedule.brackets[0].rate).
-_BRACKET_STEP = re.compile(r"(?:^|\.)brackets\[\d+\]")
 _RELEASE_PATH = re.compile(r"releases/([^/@]+)/([^/@]+)/")
 
 
@@ -147,61 +146,24 @@ def _model_parameters():
     return CountryTaxBenefitSystem().parameters
 
 
-def model_parameter_name(path: str) -> str:
-    """The model's own name for a stored parameter name, the name API v2's
-    model catalog and API v1's policy check take.
-
-    Stored reforms name a parameter as compute_impacts walks it, where
-    "brackets[N]" can step into a scale's list of brackets:
-    gov.states.ga.tax.income.main.single.brackets[0].rate is the model's
-    gov.states.ga.tax.income.main.single[0].rate. But a scale may itself be
-    called brackets (gov.irs.income.amt.brackets), whose first rate the
-    model names gov.irs.income.amt.brackets[0].rate, so the text can't say
-    which a name means. The installed policyengine-us resolves it, walking
-    the name as compute_impacts does; a name with no such step is the
-    model's already. Raises ValueError when policyengine-us isn't installed
-    or has no such parameter."""
-    if not _BRACKET_STEP.search(path):
-        return path
-    parameters = _model_parameters()
-    if parameters is None:
-        raise ValueError(
-            f"{path} names a bracket; install policyengine-us so its name in "
-            "the model can be read"
-        )
-    from compute_impacts import _resolve_parameter
-
-    try:
-        return _resolve_parameter(parameters, path).name
-    except (AttributeError, IndexError, KeyError, TypeError):
-        raise ValueError(f"policyengine-us has no parameter {path}") from None
-
-
 def policy_data(reform_params: dict) -> dict:
     """reform_params as API v1's and API v2's policy data: internal keys
-    out, each parameter under the model's own name (model_parameter_name),
+    out, each parameter under its stored name, which is the model's own,
     and every period a full start.stop key. _skip_params matches the stored
-    names. Two stored names for one parameter are refused, since
-    compute_impacts applies both and one would replace the other here."""
+    names. The API refuses a name the model lacks."""
     if reform_params.get("_use_reform"):
         raise ValueError(
             f"the reform uses the built-in reform {reform_params['_use_reform']!r}, which "
             "the Public API can't take as policy data; score it with compute_impacts.py"
         )
     skip = tuple(reform_params.get("_skip_params") or ())
-    data, stored_names = {}, {}
+    data = {}
     for path, values in reform_params.items():
         if path.startswith("_") or (skip and path.startswith(skip)):
             continue
-        name = model_parameter_name(path)
-        if name in stored_names:
-            raise ValueError(
-                f"{stored_names[name]} and {path} both name the parameter {name}"
-            )
-        stored_names[name] = path
         if not isinstance(values, dict):
             values = {"2026-01-01.2100-12-31": values}
-        data[name] = {_period_key(k): v for k, v in values.items()}
+        data[path] = {_period_key(k): v for k, v in values.items()}
     if not data:
         raise ValueError("the reform sets no parameters")
     return data
@@ -465,7 +427,7 @@ def score(
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
-    # Both policies' data first, so a name the model lacks stops the run
+    # Both policies' data first, so a period it can't read stops the run
     # before either policy is made.
     reform_data = policy_data(reform["reform"])
     baseline_data = policy_data(reform["baseline"]) if reform.get("baseline") else None
@@ -575,32 +537,19 @@ def current_law_id() -> int:
 def baseline_values(reform: dict) -> dict | None:
     """What each reform parameter is changed FROM. With a baseline policy,
     its values for the same paths; otherwise current law from the installed
-    policyengine-us (None when it isn't installed)."""
+    policyengine-us (None when it isn't installed), read as compute_impacts
+    reads it, so a name the model lacks stops the run with that name."""
     if reform.get("baseline"):
         return {k: v for k, v in reform["baseline"].items() if k in reform["reform"]}
-    # The tree policy_data reads bracket names from, built once. One that
-    # fails to build stops the run; only a missing policyengine-us is passed.
+    # A tree that fails to build stops the run; only a missing
+    # policyengine-us is passed.
     params = _model_parameters()
     if params is None:
         print("  Warning: policyengine-us isn't installed; baseline_params left empty")
         return None
-    from compute_impacts import _period_start, _plain, _resolve_parameter
+    from compute_impacts import baseline_parameter_values
 
-    values = {}
-    for path, periods in reform["reform"].items():
-        if path.startswith("_"):
-            continue
-        try:
-            param = _resolve_parameter(params, path)
-            keys = (
-                periods.keys()
-                if isinstance(periods, dict)
-                else ["2026-01-01.2100-12-31"]
-            )
-            values[path] = {k: _plain(param(_period_start(k))) for k in keys}
-        except Exception:
-            continue
-    return values
+    return baseline_parameter_values(params, reform["reform"])
 
 
 # ============== API v2 ==============
@@ -644,7 +593,7 @@ def score_through_api_v2(api, reform: dict, years: list[int], *, log=print) -> d
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
-    # Both policies' data first, so a name the model lacks stops the run
+    # Both policies' data first, so a period it can't read stops the run
     # before either policy is made.
     reform_data = policy_data(reform["reform"])
     baseline_data = policy_data(reform["baseline"]) if reform.get("baseline") else None
@@ -1141,14 +1090,15 @@ def main(argv=None) -> int:
                 "and API v1 won't point it back at an API v1 report: score it "
                 f"through API v2 ({REPORT_API_VARIABLE}=v2 or --report-api v2)"
             )
+    # Before scoring, since it may read current law from policyengine-us: a
+    # name the model lacks stops the run before any policy or report is made,
+    # and before a team report, which has no link until write() stores it.
+    baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
     print(
         f"Scoring {reform['id']} ({reform['state'].upper()}) through API "
         f"{scoring_api}, {years[0]}-{years[-1]}"
     )
     scored = score(api, reform, years, report_api=scoring_api)
-    # Before the team report is saved, since it may read current law from
-    # policyengine-us: the team report has no link until write() stores it.
-    baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
     # A team report this --write run saved, until the bill links to it.
     unlinked = None
     if args.write or args.save_report:

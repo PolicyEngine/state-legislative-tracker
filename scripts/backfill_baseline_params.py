@@ -17,6 +17,10 @@ installed policyengine-us. Two cases it will not guess at:
     same JSON publish-reform takes as baseline_json).
   * Rows that already have baseline_params, unless --force.
 
+Each stored name is the model's own. A row that names a parameter the model
+lacks stops the run with an error that holds the name; the rows before it
+keep what was written for them.
+
 It is a dry run unless --write is given: it prints what it would store.
 
 Usage:
@@ -31,7 +35,6 @@ import argparse
 import json
 import os
 import sys
-from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -64,13 +67,13 @@ def _already_law(reform_params: dict, values: dict) -> bool:
 
 
 def _baseline_system(counterfactual: dict | None):
-    """The tax-benefit system to read: installed current law, or a counterfactual on it."""
+    """The parameter tree to read: installed current law, or a counterfactual on it."""
     from policyengine_us import CountryTaxBenefitSystem
 
     system = CountryTaxBenefitSystem()
     if counterfactual:
         system = create_reform_class(counterfactual)(system)
-    return SimpleNamespace(tax_benefit_system=system)
+    return system.parameters
 
 
 def main():
@@ -112,7 +115,7 @@ def main():
     print(f"policyengine-us {installed} installed; {len(rows)} row(s)")
     print("Dry run — nothing is written.\n" if not args.write else "Writing.\n")
 
-    system = _baseline_system(counterfactual)
+    parameters = _baseline_system(counterfactual)
     counts = {"filled": 0, "already law": 0, "has value": 0, "no reform": 0}
     for row in rows:
         reform_params = row.get("reform_params") or {}
@@ -123,7 +126,7 @@ def main():
             counts["has value"] += 1
             continue
 
-        values = baseline_parameter_values(system, reform_params)
+        values = baseline_parameter_values(parameters, reform_params)
         if not counterfactual and _already_law(reform_params, values):
             counts["already law"] += 1
             print(f"  {row['id']}: already law in {installed}; skipped (needs --baseline-json)")

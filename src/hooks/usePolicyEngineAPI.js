@@ -210,17 +210,16 @@ export function reformNeedsStructuralCode(reformParams) {
 /**
  * Convert reform_params (as stored in Supabase) to PE API policy format.
  * - Strips internal keys (_use_reform, _skip_params, etc.)
- * - Converts bracket notation (brackets[0] → [0])
+ * - Keeps each parameter name as stored: the model's own name, which the
+ *   API takes (a bracket is scale[0].rate, also for a scale that is itself
+ *   called brackets)
  * - Converts bare year keys ("2026") to date ranges ("2026-01-01.2100-12-31")
  */
 export function buildApiPolicy(reform) {
   const apiPolicy = {};
-  for (const [rawKey, value] of Object.entries(reform)) {
+  for (const [key, value] of Object.entries(reform)) {
     // Skip internal keys used only by the local microsim
-    if (rawKey.startsWith("_")) continue;
-    // Convert local param paths to API format:
-    // Local microsim uses "brackets[0].rate", API uses "[0].rate" (no "brackets" prefix)
-    const key = rawKey.replace(/\.brackets\[(\d+)\]/g, '[$1]');
+    if (key.startsWith("_")) continue;
     if (typeof value === "object" && value !== null) {
       // Normalize period keys to match microsim behavior:
       //   "2026"           → "2026-01-01.2100-12-31"  (bare year → permanent)

@@ -19,16 +19,10 @@ The auto-encode workflow (`.github/workflows/auto-encode.yml`, p452) runs this c
 - **Bash runs two scripts only:** `python scripts/compute_impacts.py --reform-json ...` and `python scripts/fetch_document.py URL [--name NAME]`. Download bill text and fiscal notes with `fetch_document.py`, not curl or pdftotext: it saves the file under `encode-out/docs/`, writes a PDF's text to a `.txt` file next to it, and prints both paths. It fetches only from public addresses, and all the documents together may total 200 MB. `compute_impacts.py`'s `--reform-json` and `--output` files must be inside `encode-out/`. Tell each subagent this when you start it. Read, Glob and Grep work only inside the repository; WebFetch and WebSearch work as usual; Write and Edit work only inside `encode-out/`.
 - **Skip Phase 0.** The workflow already checked that the bill has no research row and no open review PR. A retry overwrites the research row an earlier failed run left in review.
 - **Not modelable as-is:** if Phases 1–3 find the bill needs new variables or code (structural), or is outside PolicyEngine's scope, stop before Phase 4 and write the outcome file with `"outcome": "structural"` or `"not_modelable"` and a one-sentence `"reason"`. The workflow records it, so the bill isn't picked again.
-- **Phase 4:** write two files instead of the database:
-    - `encode-out/research.json`: `{"title": ..., "description": ..., "url": ..., "key_findings": [...]}`, with `key_findings` in the Phase 4 format. Only these four fields are kept. The workflow sets the ID, state, type, status (`in_review`), `legiscan_bill_id` and the session, sponsor, date and bill text fields from the bill's row.
-    - `encode-out/reform.json`: `{"reform_params": {...}, "provisions": [...]}`, with provisions in the Phase 3 shape (`label`, `baseline`, `reform`, `explanation`, plus `parameter` or `parameters` and `bill_section`).
-- **Phase 5:** write `encode-out/reform-config.json`, `{"id": "{research-id}", "state": "{st}", "label": "{short label}", "reform": {the reform_params}, "baseline": null}`, and score each analysis year to its own file:
-
-  ```bash
-  python scripts/compute_impacts.py --reform-json encode-out/reform-config.json --output encode-out/analysis-{year}.json --year {year}
-  ```
-
-  A bill that phases in runs once per year; the workflow merges the files as `--multi-year` runs would. Don't edit the analysis files: the workflow checks each one's ID, `reform_params` and year against `reform.json`.
+- **Phase 4:** run Phase 4 as written, including the correction of the mapping when a run fails. When Phase 2's mapping is corrected, each provision's `parameter` or `parameters` that held the wrong name gets the corrected one, before Phase 4 runs again; the same holds in a local run. A bill that phases in runs once per year; the workflow merges the files as `--multi-year` runs would. Don't edit the analysis files: the workflow checks each one's ID, `reform_params` and year against `reform.json`. Then write two files:
+    - `encode-out/research.json`: `{"title": ..., "description": ..., "url": ..., "key_findings": [...]}`, with `key_findings` in the Phase 5 format. Only these four fields are kept. The workflow sets the ID, state, type, status (`in_review`), `legiscan_bill_id` and the session, sponsor, date and bill text fields from the bill's row.
+    - `encode-out/reform.json`: `{"reform_params": {...}, "provisions": [...]}`, with the `reform_params` Phase 4 scored and provisions in the Phase 3 shape (`label`, `baseline`, `reform`, `explanation`, plus `parameter` or `parameters` and `bill_section`).
+- **Skip Phase 5.** The publish job writes the rows.
 - **Skip Phase 5b.** The workflow posts the household chart on the PR.
 - **Checkpoint 2:** compute the difference from the best external estimate, `(PE - estimate) / estimate × 100`, and write it to the outcome file as `difference_pct`. When it is more than 50% off, or no external estimate was found (leave `difference_pct` out), the workflow opens the PR as a **draft** with the `needs-attention` label; say why at the top of `pr.md`.
 - **Phase 6:** write the PR body to `encode-out/pr.md`, from the Step 2 template and the Step 3 context, taking the numbers from the analysis files. Write the body only: the workflow adds a header (the run link and the triage scores), the `analysisDescriptions.js` entry from `research.json`'s description, the branch, the labels and the PR. Don't edit `src/data/analysisDescriptions.js`, and don't run git or gh.
@@ -141,23 +135,29 @@ No further action needed unless PE-US has been updated.
                                 │
                                 ▼
                     ┌───────────────────────────────┐
-                    │  PHASE 4: WRITE TO DATABASE   │
-                    │  (research + reform_impacts   │
-                    │   with provisions)            │
-                    └───────────────────────────────┘
-                                │
-                                ▼
-                    ┌───────────────────────────────┐
-                    │  PHASE 5: RUN SCRIPT          │
+                    │  PHASE 4: SCORE (script)      │
                     │                               │
                     │  python compute_impacts.py    │
-                    │    --reform-id {id}           │
+                    │    --reform-json ...          │
+                    │    --output analysis-{year}   │
                     │                               │
                     │  Script handles:              │
                     │  • Local microsimulation      │
                     │  • District-level impacts     │
                     │  • Schema formatting          │
-                    │  • Database writes            │
+                    │                               │
+                    │  A wrong parameter name       │
+                    │  stops here: correct Phase 2  │
+                    │  and run Phase 4 again.       │
+                    │  Nothing is written yet.      │
+                    └───────────────────────────────┘
+                                │
+                                ▼
+                    ┌───────────────────────────────┐
+                    │  PHASE 5: WRITE TO DATABASE   │
+                    │  (research + reform_impacts   │
+                    │   from the analysis files,    │
+                    │   with provisions)            │
                     └───────────────────────────────┘
                                 │
                                 ▼
@@ -293,25 +293,106 @@ Use `AskUserQuestion` to confirm:
 - Does this mapping and description look correct?
 - Options: Yes / No, adjust / Cancel
 
-## Phase 4: Write Reform Config to Database
+## Phase 4: Score the Reform (via script)
+
+**Score the reform before anything is written to the database.** `compute_impacts.py` is the ONLY way to compute impacts. It finds each parameter in the model by its exact name, so a name the model lacks stops the run here and is never stored.
+
+1. **Local run only: delete old analysis files**, so that Phase 5 reads only this run's:
+
+   ```bash
+   mkdir -p encode-out && find encode-out -maxdepth 1 -name 'analysis-*.json' -delete
+   ```
+
+2. **Write `encode-out/reform-config.json`:** `{"id": "{research-id}", "state": "{st}", "label": "{short label}", "reform": {the reform_params}, "baseline": null}`.
+
+3. **Local run only, for a bill whose `reform_impacts` row is already computed** (Phase 0 offered to compute it again): score on the dataset the row was computed on. Print its source's key:
+
+   ```bash
+   { [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python3 << 'EOF'
+   import os, sys
+   sys.path.insert(0, "scripts")
+   from supabase import create_client
+   from compute_impacts import stored_state_dataset_source
+
+   supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+   rows = (
+       supabase.table("reform_impacts")
+       .select("computed,dataset_name,dataset_version")
+       .eq("id", "{research-id}")
+       .execute()
+       .data
+   )
+   if rows and rows[0].get("computed"):
+       source, _ = stored_state_dataset_source(rows[0].get("dataset_name"), rows[0].get("dataset_version"))
+       print(source["name"])
+   else:
+       print("Not computed: leave out --state-dataset")
+   EOF
+   ```
+
+   Add `--state-dataset {key}` with the printed key to every command in step 4. Without it, `--reform-json` scores on the default source, and Phase 5 would refuse to replace a row computed on another one. A bill with no computed row leaves it out.
+
+4. **Score each analysis year to its own file:**
+
+   ```bash
+   python scripts/compute_impacts.py --reform-json encode-out/reform-config.json --output encode-out/analysis-{year}.json --year {year}
+   ```
+
+   In a local run, load `.env.local` and `.env` first, as the other local commands do, so that settings kept only in `.env`, such as Modal credentials, are read too (`compute_impacts.py` reads `.env.local` itself):
+
+   ```bash
+   { [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/compute_impacts.py --reform-json encode-out/reform-config.json --output encode-out/analysis-{year}.json --year {year}
+   ```
+
+   In CI mode, run the command as it stands above: Bash runs only commands that start with `python scripts/compute_impacts.py --reform-json`.
+
+   A bill that phases in over several years (for example, GA SB168 cuts 1pp a year from 2026 to 2031) runs once per year, each year to its own file. Don't edit the analysis files.
+
+5. **If a run fails, it writes no analysis file.** When it stops with policyengine-core's error naming a parameter (`Could not find the parameter ...`), or says a name is not a single parameter in the model, Phase 2's mapping names that parameter wrongly. Correct the mapping, give each provision's `parameter` or `parameters` that held the wrong name the corrected one, write `reform-config.json` again and run Phase 4 again from step 1. Don't go on to Phase 5 until every year has scored.
+
+### How to detect multi-year bills
+
+Look for these signals from the bill-researcher output:
+- `is_multi_year: true` in the research
+- Multiple year-specific period ranges in reform_params (e.g., `"2026-01-01.2026-12-31"`, `"2027-01-01.2027-12-31"`)
+- Rate schedules, phase-in language, annual reduction provisions
+
+### What the script does
+
+1. Read the reform from `encode-out/reform-config.json`
+2. Run local Microsimulation (budgetary, poverty, winners/losers, district-level)
+3. Write that year's `reform_impacts` record to its `--output` file, using the proper schema; nothing goes to the database
+
+**DO NOT compute impacts inline or with ad-hoc code.** All computation goes through the script for:
+- Reproducibility
+- Auditability
+- Consistent schema formatting
+
+## Phase 5: Write to Database
+
+**Local run only.** In CI mode the publish job writes the rows (see CI mode).
 
 **CRITICAL: NEVER set status to `published`**. The status must be `in_review` when writing to the database. Only the `publish-bill` GitHub Action (triggered by merging the review PR) is allowed to set `published`. If you skip the PR or set `published` directly, the bill goes live without human review.
 
-**IMPORTANT**: Before computing impacts, write the reform config to the database.
-This ensures the reform is tracked and can be re-computed if needed.
+Write the `research` row and the `reform_impacts` row made from Phase 4's analysis files, with the provisions added, as the `--ci` publish job does: `publish_encoding.merge_years` makes one row from the years (the latest year at the root, every year under `model_notes.impacts_by_year`), and `publish_analysis.upload` upserts it together with the research row.
 
 ```bash
 { [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python3 << 'EOF'
+import json, os, sys
+from pathlib import Path
+
+sys.path.insert(0, "scripts")
 from supabase import create_client
-import os
+from publish_analysis import upload
+from publish_encoding import load_analyses, merge_years
 
-supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+out = Path("encode-out")
+config = json.loads((out / "reform-config.json").read_text())
 
-# 1. Upsert research record
 # key_findings format: always include source URL so PR builder can parse into validation table
 # Format each finding as: "{source}: {estimate} — {url}"
 research = {
-    "id": "{state}-{bill}".lower(),
+    "id": config["id"],
     "state": "{STATE}",
     "type": "bill",
     "status": "in_review",
@@ -324,69 +405,27 @@ research = {
         "Back-of-envelope: {calculation_summary} = {result}"
     ],
 }
-supabase.table("research").upsert(research).execute()
 
-# 2. Upsert reform_impacts with reform_params AND provisions
+# One row from every analysis file; each must have scored this reform_params.
 reform_impacts = {
-    "id": "{state}-{bill}".lower(),
-    "computed": False,
-    "reform_params": {REFORM_JSON},
-    "provisions": {PROVISIONS_ARRAY},  # From model-describer
-    "model_notes": "{MODEL_NOTES}",     # From model-describer
+    **merge_years(load_analyses(out, config["id"], config["reform"])),
+    "provisions": {PROVISIONS_ARRAY},  # From model-describer, with Phase 4's corrected names
 }
-supabase.table("reform_impacts").upsert(reform_impacts).execute()
 
-print("Reform config and provisions written to database")
+supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+# {ALLOW_DATASET_CHANGE} is True exactly when Phase 4 passed --state-dataset, else False:
+# the source is the row's own, and a row computed before the tracker recorded
+# its dataset gets one.
+upload(supabase, {"research": research, "reform_impacts": reform_impacts}, allow_dataset_change={ALLOW_DATASET_CHANGE})
+print("research and reform_impacts written")
 EOF
 ```
 
-## Phase 5: Compute Impacts (via script)
-
-**Run the compute_impacts.py script** - this is the ONLY way to compute impacts.
-
-### Single-year bills
-
-```bash
-{ [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/compute_impacts.py --reform-id {state}-{bill}
-```
-
-### Multi-year bills
-
-For bills that phase in over multiple years (e.g., GA SB168 cuts 1pp/year from 2026-2031), run each year with `--multi-year`:
-
-```bash
-export $(grep -v '^#' .env | xargs)
-python scripts/compute_impacts.py --reform-id {state}-{bill} --year 2026 --multi-year
-python scripts/compute_impacts.py --reform-id {state}-{bill} --year 2027 --multi-year
-python scripts/compute_impacts.py --reform-id {state}-{bill} --year 2028 --multi-year
-# ... continue for all years
-python scripts/compute_impacts.py --reform-id {state}-{bill} --year {final_year} --multi-year
-```
-
-The `--multi-year` flag stores each year's impacts in `model_notes.impacts_by_year[year]` instead of overwriting.
-
-### How to detect multi-year bills
-
-Look for these signals from the bill-researcher output:
-- `is_multi_year: true` in the research
-- Multiple year-specific period ranges in reform_params (e.g., `"2026-01-01.2026-12-31"`, `"2027-01-01.2027-12-31"`)
-- Rate schedules, phase-in language, annual reduction provisions
-
-### What the script does
-
-1. Read reform_params from database
-2. Run local Microsimulation (budgetary, poverty, winners/losers, district-level)
-3. Write results back to database using proper schema
-4. Set status to `in_review` (bill hidden from dashboard)
-
-**DO NOT compute impacts inline or with ad-hoc code.** All computation goes through the script for:
-- Reproducibility
-- Auditability
-- Consistent schema formatting
+When the bill came from `processed_bills`, add `"legiscan_bill_id": {bill_id}` to `research` (see Research ID). `upload` writes nothing when the stored row's score is on another dataset and `allow_dataset_change` is False.
 
 ## Scoring through the Public API (p451)
 
-When `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET` are set, score the bill through the Public API that App v3 uses, instead of `compute_impacts.py`. The numbers are then App v3's numbers: the same dataset and model version, from the same cache. When they aren't set, use Phase 5 above unchanged. A reform that names a built-in reform (`_use_reform`) always uses Phase 5, since the API can't take it.
+When `PUBLIC_API_CLIENT_ID` and `PUBLIC_API_CLIENT_SECRET` are set, score the bill again through the Public API that App v3 uses, once Phase 5 has written its row: `--write` replaces the row's numbers with the API's. The numbers are then App v3's numbers: the same dataset and model version, from the same cache. When they aren't set, Phase 5's row is the result. A reform that names a built-in reform (`_use_reform`) always keeps Phase 5's row, since the API can't take it.
 
 ```bash
 # Score, save the bill's App v3 report (a team report), write reform_impacts (and research.app_report_id/url)
@@ -409,9 +448,9 @@ Then, per `docs/APP_V3_BILL_CONTRACT.md`:
 - **Put the comparison table in the PR body.** It goes under "Validation", from `/tmp/{research-id}-comparisons.md`. Each row has its tier (official, think tank, approximation) and gap band (under 10%, 10–25%, 25–50%, over 50%). Scorecard rows are our nearest scored bills, not this bill: say so. A row marked "multi-year window, not compared" is an estimate over several years (a 10-year or biennial total, say); it has no band, because our number is for one year. Compare it by hand only with PolicyEngine numbers for the same years.
 - **Link the App v3 report** (`app_report_url`) at the top of the PR body. Reviewers check the same numbers readers will see. Only `--write` saves the bill's report, for the latest year scored (`--save-report` saves one the bill doesn't link to); a run without either saves no team report (through API v2, scoring still creates an API v2 economy report for each year, which nothing in App v3 lists). Rerunning `--write` for a bill points its team report at the new numbers, so the link stays the same.
 - **The report is a team report.** `--write` saves it through API v1's `/v2/team-reports`, which holds it for the tracker's server client, so no owner is kept. To try a bill against API v1 staging, run the `Score via API v1 or API v2` workflow with `api_environment` set to staging and `save_report` on (or, locally, `--save-report` with the staging credential and `PUBLIC_API_URL`, `PUBLIC_API_AUTH0_DOMAIN` and `PUBLIC_API_AUDIENCE` set to the staging values the `Score via API v1 or API v2` workflow sets): it saves a team report on staging, prints its ID, and writes nothing to Supabase.
-- **Which API scores.** `TRACKER_REPORT_API` in `.env.local` chooses it: unset or `v1` for API v1, `v2` for API v2 (an API v2 economy report per year; the team report names the latest year's report and its run), or `paused` while API v1 report outputs move to API v2. While it is `paused`, `--write`, `--save-report` and `--delete-report` stop with an error before anything is saved: hold those runs until you are told to set `v2`; `--report-api` can't lift `paused` for them. Otherwise `--report-api v1` or `--report-api v2` overrides the setting for one run. A bill whose team report names an API v2 report (it was last written through API v2, or API v1's move of saved records reached it) can't be written through API v1 again: API v1 won't point that team report back at an API v1 report, so such a `--write` run reads the team report first and stops before scoring. Workflow runs on production read the repository variable of the same name instead; staging runs take the workflow's `staging_report_api` input. Name a bracket as the model does (`schedule[0].rate`): the database refuses the older form, `schedule.brackets[0].rate`. Only the model's names inside the 8 scales that are themselves called `brackets` (such as the Alternative Minimum Tax's) contain `brackets[N]`, and only a bill that names one of those needs policyengine-us installed to score through either API: `score_via_api.py` looks the name up in it, and stops before making any policy without it.
+- **Which API scores.** `TRACKER_REPORT_API` in `.env.local` chooses it: unset or `v1` for API v1, `v2` for API v2 (an API v2 economy report per year; the team report names the latest year's report and its run), or `paused` while API v1 report outputs move to API v2. While it is `paused`, `--write`, `--save-report` and `--delete-report` stop with an error before anything is saved: hold those runs until you are told to set `v2`; `--report-api` can't lift `paused` for them. Otherwise `--report-api v1` or `--report-api v2` overrides the setting for one run. A bill whose team report names an API v2 report (it was last written through API v2, or API v1's move of saved records reached it) can't be written through API v1 again: API v1 won't point that team report back at an API v1 report, so such a `--write` run reads the team report first and stops before scoring. Workflow runs on production read the repository variable of the same name instead; staging runs take the workflow's `staging_report_api` input. Name a bracket as the model does (`schedule[0].rate`): the database refuses the older form, `schedule.brackets[0].rate`. Only the model's names inside the 8 scales that are themselves called `brackets` (such as the Alternative Minimum Tax's) contain `brackets[N]`. `score_via_api.py` sends each stored name to the API as it is.
 - **Never print or paste a report owner.** Until `scripts/replace_temporary_reports.py --apply` has run and migration 015 has dropped it, the private `app_report_owners` table (migration 014) holds the owner of each older bill's temporary saved report, and whoever has an owner controls that report. Don't query it into the session, a log or the PR.
-- **The household chart (Phase 5b)** still runs locally; it is optional when policyengine-us isn't installed.
+- **The household chart (Phase 5b)** still runs locally.
 
 ## Household examples (Public API)
 
@@ -467,7 +506,7 @@ python scripts/household_examples.py --reform-id {research-id} --spec /tmp/{rese
 
 ## Phase 5b: Generate Household Earnings Sweep Chart
 
-After compute_impacts.py completes, generate a household-level chart to validate the reform's shape:
+After Phase 5 has written the bill's row, generate a household-level chart to validate the reform's shape:
 
 ```bash
 { [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/generate_household_chart.py --reform-id {state}-{bill}
@@ -507,7 +546,7 @@ VALIDATION
 
 Use `AskUserQuestion`:
 - Results look correct?
-- Options: Yes, update status to computed / Re-compute with --force / Cancel
+- Options: Yes / No: correct the mapping, then run Phases 4 and 5 again / Cancel
 
 **CI mode (`--ci`):** no question. Write the difference as `difference_pct` in the outcome file. More than 50% off, or no external estimate found: the workflow opens the PR as a draft with the `needs-attention` label (and `bill-review` and `auto-encoded`), so say why at the top of `pr.md`. Otherwise it opens the PR ready for review with `bill-review` and `auto-encoded`.
 
@@ -527,7 +566,7 @@ Read the file, then use the Edit tool to add a new entry in the correct alphabet
   "{state}-{bill}": "{DESCRIPTION}",
 ```
 
-Use the same description from Phase 4. Everything else (provisions, analysis year, computed data) stays in Supabase only.
+Use the same description as Phase 5's research row. Everything else (provisions, analysis year, computed data) stays in Supabase only.
 
 ### Step 1: Fetch computed data from Supabase
 
@@ -734,7 +773,9 @@ VIEW IN SUPABASE:
 
 | Script | Purpose |
 |--------|---------|
-| `scripts/compute_impacts.py` | Compute and store impacts (PE API + Microsimulation) |
+| `scripts/compute_impacts.py` | Score the reform locally (Microsimulation), one analysis file per year (Phase 4) |
+| `scripts/publish_encoding.py` | Merge the analysis files into one `reform_impacts` row (Phase 5, and the `--ci` publish job) |
+| `scripts/publish_analysis.py` | Upsert the research and `reform_impacts` rows, keeping a stored score's dataset (Phase 5) |
 | `scripts/generate_household_chart.py` | Generate earnings sweep chart for PR validation |
 | `scripts/household_examples.py` | Compute the three example households for the App v3 report through the Public API |
 | `scripts/db_schema.py` | Schema utilities for consistent data formatting |

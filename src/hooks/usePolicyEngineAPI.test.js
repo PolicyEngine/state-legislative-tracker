@@ -70,27 +70,22 @@ describe("buildApiPolicy", () => {
     });
   });
 
-  it("converts .brackets[N] to [N] in parameter paths", () => {
-    const reform = {
-      "gov.states.ga.tax.income.main.single.brackets[0].rate": {
-        "2026": 0.01,
-      },
-      "gov.states.ga.tax.income.main.single.brackets[2].threshold": {
-        "2026": 10000,
-      },
-    };
+  it("sends each stored parameter name as it is", () => {
+    // Stored names are the model's own. A scale may itself be called
+    // brackets, and its first rate is named ...amt.brackets[0].rate.
+    const names = [
+      "gov.states.ga.tax.income.main.single[0].rate",
+      "gov.states.ga.tax.income.main.single[2].threshold",
+      "gov.irs.income.amt.brackets[0].rate",
+      "gov.contrib.states.ky.hb13.brackets[1].threshold",
+    ];
+    const reform = Object.fromEntries(
+      names.map((name) => [name, { "2026-01-01.2100-12-31": 0.01 }])
+    );
 
     const policy = buildApiPolicy(reform);
 
-    expect(policy).toHaveProperty(
-      "gov.states.ga.tax.income.main.single[0].rate"
-    );
-    expect(policy).toHaveProperty(
-      "gov.states.ga.tax.income.main.single[2].threshold"
-    );
-    expect(policy).not.toHaveProperty(
-      "gov.states.ga.tax.income.main.single.brackets[0].rate"
-    );
+    expect(Object.keys(policy)).toEqual(names);
   });
 
   it("only sends actual PE parameter paths for a reform with _use_reform", () => {
@@ -170,8 +165,8 @@ describe("reformNeedsStructuralCode", () => {
 
   it("returns false for purely parametric reforms", () => {
     expect(reformNeedsStructuralCode({
-      "gov.states.ga.tax.income.main.single.brackets[0].rate": { "2026": 0.01 },
-      "gov.states.ga.tax.income.main.single.brackets[0].threshold": { "2026": 0 },
+      "gov.states.ga.tax.income.main.single[0].rate": { "2026": 0.01 },
+      "gov.states.ga.tax.income.main.single[0].threshold": { "2026": 0 },
     })).toBe(false);
   });
 
