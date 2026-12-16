@@ -433,6 +433,18 @@ def _plain(value):
     return value
 
 
+def model_parameter(parameters, name: str):
+    """The single parameter a parameter tree names ``name``, found with
+    policyengine-core's ``get_child``. A name the tree lacks raises
+    get_child's ValueError ("Could not find the parameter ..."), and a name
+    that isn't a single parameter (a scale, a bracket or a node) raises a
+    ValueError that says so. Both hold the name."""
+    param = parameters.get_child(name)
+    if not callable(param) or not hasattr(param, "values_list"):
+        raise ValueError(f"{name} is not a single parameter in the model")
+    return param
+
+
 def baseline_parameter_values(parameters, reform_params: dict) -> dict:
     """Each reform parameter's value under the baseline the run used.
 
@@ -444,18 +456,15 @@ def baseline_parameter_values(parameters, reform_params: dict) -> dict:
     what the bill changed once policyengine-us includes it. Stored as
     reform_impacts.baseline_params.
 
-    Each name is the model's own, found with policyengine-core's
-    ``get_child``: a name the model lacks raises its ValueError ("Could not
-    find the parameter ..."), and a name that isn't a single parameter (a
-    scale or a node) raises a ValueError that says so. Both hold the name.
+    Each name is the model's own, found with model_parameter: a name the
+    model lacks, or one that isn't a single parameter, raises a ValueError
+    that holds the name.
     """
     values = {}
     for param_path, periods in reform_params.items():
         if param_path.startswith("_"):
             continue
-        param = parameters.get_child(param_path)
-        if not callable(param) or not hasattr(param, "values_list"):
-            raise ValueError(f"{param_path} is not a single parameter in the model")
+        param = model_parameter(parameters, param_path)
         keys = periods.keys() if isinstance(periods, dict) else ["2026-01-01.2100-12-31"]
         values[param_path] = {key: _plain(param(_period_start(key))) for key in keys}
     return values
@@ -465,8 +474,9 @@ def create_reform_class(reform_params: dict):
     """Create a PolicyEngine Reform class from parameter dict.
 
     Each parameter is named as the model names it, and found with
-    policyengine-core's get_child, so a name the model lacks stops the run
-    with get_child's ValueError, which holds the name.
+    model_parameter (policyengine-core's get_child), so a name the model
+    lacks, or one that isn't a single parameter, stops the run with a
+    ValueError that holds the name.
 
     Special keys:
     - _use_reform: Name of a built-in policyengine-us reform to apply
@@ -495,7 +505,7 @@ def create_reform_class(reform_params: dict):
 
     def modify_params(params):
         for param_path, values in filtered_params.items():
-            param = params.get_child(param_path)
+            param = model_parameter(params, param_path)
             for period, value in values.items():
                 if "." in period and len(period) > 10:
                     start_str, stop_str = period.split(".")

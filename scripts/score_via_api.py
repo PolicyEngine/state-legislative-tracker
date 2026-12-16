@@ -427,7 +427,7 @@ def score(
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
-    # Both policies' data first, so a name the model lacks stops the run
+    # Both policies' data first, so a period it can't read stops the run
     # before either policy is made.
     reform_data = policy_data(reform["reform"])
     baseline_data = policy_data(reform["baseline"]) if reform.get("baseline") else None
@@ -593,7 +593,7 @@ def score_through_api_v2(api, reform: dict, years: list[int], *, log=print) -> d
     state = reform["state"].lower()
     region = "us" if state == "us" else f"state/{state}"
     label = reform.get("label") or reform["id"]
-    # Both policies' data first, so a name the model lacks stops the run
+    # Both policies' data first, so a period it can't read stops the run
     # before either policy is made.
     reform_data = policy_data(reform["reform"])
     baseline_data = policy_data(reform["baseline"]) if reform.get("baseline") else None
@@ -1090,14 +1090,15 @@ def main(argv=None) -> int:
                 "and API v1 won't point it back at an API v1 report: score it "
                 f"through API v2 ({REPORT_API_VARIABLE}=v2 or --report-api v2)"
             )
+    # Before scoring, since it may read current law from policyengine-us: a
+    # name the model lacks stops the run before any policy or report is made,
+    # and before a team report, which has no link until write() stores it.
+    baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
     print(
         f"Scoring {reform['id']} ({reform['state'].upper()}) through API "
         f"{scoring_api}, {years[0]}-{years[-1]}"
     )
     scored = score(api, reform, years, report_api=scoring_api)
-    # Before the team report is saved, since it may read current law from
-    # policyengine-us: the team report has no link until write() stores it.
-    baseline_params = reform.get("_stored_baseline_params") or baseline_values(reform)
     # A team report this --write run saved, until the bill links to it.
     unlinked = None
     if args.write or args.save_report:

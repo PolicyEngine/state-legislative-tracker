@@ -338,6 +338,14 @@ Use `AskUserQuestion` to confirm:
    python scripts/compute_impacts.py --reform-json encode-out/reform-config.json --output encode-out/analysis-{year}.json --year {year}
    ```
 
+   In a local run, load `.env.local` and `.env` first, as the other local commands do, so the Modal credentials and `TRACKER_STATE_DATASET` kept there are read:
+
+   ```bash
+   { [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/compute_impacts.py --reform-json encode-out/reform-config.json --output encode-out/analysis-{year}.json --year {year}
+   ```
+
+   In CI mode, run the command as it stands above: Bash runs only commands that start with `python scripts/compute_impacts.py --reform-json`.
+
    A bill that phases in over several years (for example, GA SB168 cuts 1pp a year from 2026 to 2031) runs once per year, each year to its own file. Don't edit the analysis files.
 
 5. **If a run fails, it writes no analysis file.** When it stops with policyengine-core's error naming a parameter (`Could not find the parameter ...`), or says a name is not a single parameter in the model, Phase 2's mapping names that parameter wrongly. Correct the mapping, give each provision's `parameter` or `parameters` that held the wrong name the corrected one, write `reform-config.json` again and run Phase 4 again from step 1. Don't go on to Phase 5 until every year has scored.
