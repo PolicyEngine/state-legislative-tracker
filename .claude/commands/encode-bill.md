@@ -300,7 +300,7 @@ Use `AskUserQuestion` to confirm:
 1. **Local run only: delete old analysis files**, so that Phase 5 reads only this run's:
 
    ```bash
-   mkdir -p encode-out && rm -f encode-out/analysis-*.json
+   mkdir -p encode-out && find encode-out -maxdepth 1 -name 'analysis-*.json' -delete
    ```
 
 2. **Write `encode-out/reform-config.json`:** `{"id": "{research-id}", "state": "{st}", "label": "{short label}", "reform": {the reform_params}, "baseline": null}`.
