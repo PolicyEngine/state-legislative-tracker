@@ -1,6 +1,6 @@
 -- Store every bracket under the model's own name (docs/APP_V3_BILL_CONTRACT.md,
--- section 4), and refuse any other form from now on. Run once, as one
--- transaction: an error anywhere leaves every row as it was.
+-- section 4), and refuse the older form from now on. Run once, as one
+-- transaction: an error in any of its statements leaves every row as it was.
 --
 -- policyengine-core, API v1 and API v2 name a scale's bracket by its index:
 -- gov.states.ga.tax.income.main.single[0].rate. The tracker stored the same
@@ -15,14 +15,20 @@
 -- patterns below leave a ".brackets[" that comes straight after one of the 8
 -- paths holding such a scale (gov.irs.income.amt and 7 more), and a
 -- _skip_params entry that is one of those paths followed by ".brackets". When
--- policyengine-us adds another scale called "brackets", add it to the check
--- in a new migration (drop the check, then add it with the longer list).
+-- policyengine-us adds another scale called "brackets", add the path that
+-- holds it to the check in a new migration (drop the check, then add it with
+-- the longer list).
 --
 -- To undo it: drop the check, and write the three columns of each changed
--- row back from the copy of every row read before the statement ran.
+-- row back from E5-2-rows-before.json, the copy of every row read just before
+-- the statement ran, which is kept outside this repository.
 
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+-- Hold off other writes to the table (reads go on) until COMMIT, so the
+-- renaming UPDATE below, which reads each row through a subquery, can't
+-- write over a change another session commits while it runs.
+LOCK TABLE public.reform_impacts IN SHARE ROW EXCLUSIVE MODE;
 
 -- One write-up names a bracket by the word "last", which is bracket 3 for
 -- some filing statuses and 4 for others: name each of the five.
