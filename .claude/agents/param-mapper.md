@@ -27,6 +27,7 @@ gov.states.{state}.tax.income.rate                      # Flat rate states (UT)
 gov.states.{state}.tax.income.rates[N].rate             # Graduated rate states (SC)
 gov.states.{state}.tax.income.rates[N].threshold        # Bracket thresholds (SC)
 gov.states.{state}.tax.income.main.{filing}[N].rate     # Per-filing-status rates (GA)
+gov.states.{state}.tax.income.rates.{filing}[N].rate    # Per-filing-status rates under rates (CA)
 ```
 
 **Filing statuses for bracket parameters**: `single`, `joint`, `separate`, `surviving_spouse`, `head_of_household`
@@ -160,7 +161,7 @@ Before returning:
 
 ## Bracket parameter names
 
-Store each parameter under the model's own name, the one policyengine-core, API v1 and API v2 all take: a bracket of a scale is `gov.states.ga.tax.income.main.single[0].rate`, with no `brackets` step. The tracker's database refuses a name with a `scale.brackets[N]` step unless the scale is itself called `brackets`, as `docs/APP_V3_BILL_CONTRACT.md` explains.
+Store each parameter under the model's own name, the one policyengine-core, API v1 and API v2 all take: a bracket of a scale is `gov.states.ga.tax.income.main.single[0].rate`, with no `brackets` step. The tracker's database refuses a name with a `scale.brackets[N]` step, except inside the 8 scales that the model itself calls `brackets`, which `docs/APP_V3_BILL_CONTRACT.md` lists.
 
 ## Tips
 

@@ -24,8 +24,10 @@ For state income tax modeling, common parameters include:
 
 **Income Tax Rates:**
 - `gov.states.{state}.tax.income.rate` - Flat rate states
-- `gov.states.{state}.tax.income.rates[N].rate` - Bracketed rate states (bracket N, from 0)
-- `gov.states.{state}.tax.income.rates[N].threshold` - Bracket thresholds
+- `gov.states.{state}.tax.income.rates[N].rate` and `rates[N].threshold` - Bracketed rate states with one schedule (DC, MO, OH, SC, VA; bracket N, from 0)
+- `gov.states.{state}.tax.income.rates.{filing}[N].rate` and `.threshold` - One schedule per filing status under `rates` (such as CA, MN, OK, WI)
+- `gov.states.{state}.tax.income.main.{filing}[N].rate` and `.threshold` - One schedule per filing status under `main` (such as AZ, GA, NJ, NY)
+- Filing statuses vary by state (WV calls head of household `head`), and a few states use other layouts: browse the state's `tax.income` to confirm
 
 **Credits:**
 - `gov.states.{state}.tax.income.credits.eitc.match` - State EITC match rate
