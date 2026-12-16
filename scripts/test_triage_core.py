@@ -189,6 +189,15 @@ def test_refusal_and_truncation_raise():
         tc.triage_bill(client_returning(cut), BILL, INDEX, None)
 
 
+def test_the_prompt_says_how_to_name_a_bracket_of_a_listed_scale():
+    # is_known_parameter keeps a bracket only as the model names it, so the
+    # model must be told that form: the scale's path, then [N] counted from 0.
+    scale = "gov.states.ga.tax.income.main.single"
+    example = f"{scale}[2].rate"
+    assert example in tc.SYSTEM_PROMPT
+    assert tc.is_known_parameter(example, {scale})
+
+
 def test_parameter_index_reads_nested_parameters_and_scales(tmp_path):
     base = tmp_path / "gov" / "states" / "ga" / "tax" / "income"
     (base / "main").mkdir(parents=True)
