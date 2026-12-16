@@ -24,8 +24,8 @@ For state income tax modeling, common parameters include:
 
 **Income Tax Rates:**
 - `gov.states.{state}.tax.income.rate` - Flat rate states
-- `gov.states.{state}.tax.income.rates.rate` - Bracketed rate states
-- `gov.states.{state}.tax.income.rates.thresholds` - Bracket thresholds
+- `gov.states.{state}.tax.income.rates[N].rate` - Bracketed rate states (bracket N, from 0)
+- `gov.states.{state}.tax.income.rates[N].threshold` - Bracket thresholds
 
 **Credits:**
 - `gov.states.{state}.tax.income.credits.eitc.match` - State EITC match rate

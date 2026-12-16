@@ -12,7 +12,8 @@
 -- Eight scales in policyengine-us are themselves called "brackets", such as
 -- gov.irs.income.amt.brackets, whose first rate the model names
 -- gov.irs.income.amt.brackets[0].rate. Their names are right as they are, so
--- the four patterns below leave a ".brackets[" that follows one of them. When
+-- the patterns below leave a ".brackets[" that follows one of them, and a
+-- _skip_params entry that is one of them followed by ".brackets". When
 -- policyengine-us adds another scale called "brackets", add it to the check
 -- in a new migration (drop the check, then add it with the longer list).
 --
