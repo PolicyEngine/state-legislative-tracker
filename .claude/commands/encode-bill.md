@@ -338,7 +338,7 @@ Use `AskUserQuestion` to confirm:
    python scripts/compute_impacts.py --reform-json encode-out/reform-config.json --output encode-out/analysis-{year}.json --year {year}
    ```
 
-   In a local run, load `.env.local` and `.env` first, as the other local commands do, so the Modal credentials and `TRACKER_STATE_DATASET` kept there are read:
+   In a local run, load `.env.local` and `.env` first, as the other local commands do, so that settings kept only in `.env`, such as Modal credentials, are read too (`compute_impacts.py` reads `.env.local` itself):
 
    ```bash
    { [ -f .env.local ] && set -a && . ./.env.local && set +a; [ -f .env ] && set -a && . ./.env && set +a; true; } && python scripts/compute_impacts.py --reform-json encode-out/reform-config.json --output encode-out/analysis-{year}.json --year {year}
