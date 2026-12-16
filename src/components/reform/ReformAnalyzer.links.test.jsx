@@ -22,7 +22,8 @@ const REFORM_CONFIG = {
 };
 
 beforeEach(() => {
-  // Nothing is reachable: loading the district boundaries fails quietly.
+  // No request leaves the test. For this reform, which needs no structural
+  // code, the analyzer makes none when it is shown.
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input) => {

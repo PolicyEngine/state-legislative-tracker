@@ -33,8 +33,8 @@ Usage:
     python scripts/replace_temporary_reports.py --apply
 
 Needs PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (a server client
-whose token carries internal_api:access and team_reports:write;
-scripts/public_api.py), SUPABASE_URL
+whose token carries internal_api:access, and team_reports:write as well
+for --apply; scripts/public_api.py), SUPABASE_URL
 and SUPABASE_KEY (the service key: app_report_owners is closed to every other
 role). They can be set in .env.local or .env.
 
