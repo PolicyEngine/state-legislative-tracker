@@ -427,7 +427,7 @@ export default function ReformAnalyzer({ reformConfig, stateAbbr, bill }) {
           fontFamily: typography.fontFamily.body,
           color: colors.text.tertiary,
         }}>
-          Powered by <a href="https://app.policyengine.org/us/reports" target="_blank" rel="noopener noreferrer" style={{ color: colors.primary[600], textDecoration: "none" }}>PolicyEngine</a>
+          Powered by <a href="https://app.policyengine.org/us/reforms" target="_blank" rel="noopener noreferrer" style={{ color: colors.primary[600], textDecoration: "none" }}>PolicyEngine</a>
           {aggregateImpacts?.policyengineUsVersion && aggregateImpacts.policyengineUsVersion !== "unknown" && (
             <span style={{ marginLeft: spacing.sm }}>
               · <a href="https://github.com/PolicyEngine/policyengine-us" target="_blank" rel="noopener noreferrer" style={{ color: colors.primary[600], textDecoration: "none" }}>-us:v{aggregateImpacts.policyengineUsVersion}</a>
@@ -441,7 +441,7 @@ export default function ReformAnalyzer({ reformConfig, stateAbbr, bill }) {
           )}
         </p>
         <a
-          href="https://app.policyengine.org/us/reports"
+          href="https://app.policyengine.org/us/reforms"
           target="_blank"
           rel="noopener noreferrer"
           style={{
