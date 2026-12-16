@@ -72,9 +72,10 @@ the new numbers, so its link stays the same.
 follows, so they run against API v1 production only.
 
 Needs PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET (scripts/public_api.py):
-a server client whose token carries the team_reports:write permission
-for --write, --save-report and --delete-report. --reform-id, --write and --delete-report
-also need SUPABASE_URL and SUPABASE_KEY. They can be set in .env.local or
+a server client whose token carries the internal_api:access permission,
+which every run needs, and the team_reports:write permission, which
+--write, --save-report and --delete-report also need. --reform-id,
+--write and --delete-report also need SUPABASE_URL and SUPABASE_KEY. They can be set in .env.local or
 .env. A reform that names a built-in policyengine-us reform (_use_reform)
 has no Public API form and is refused: score it with compute_impacts.py.
 Scoring through API v2 also needs numpy, pyyaml and python-dotenv, since it

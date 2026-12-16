@@ -21,9 +21,9 @@ name: Score via API v1 or API v2
 #   unless apply is set.
 #
 # Each API v1 environment has its own server credential, a client whose
-# token carries team_reports:write: the repository secrets
-# PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET for production, and
-# PUBLIC_API_STAGING_CLIENT_ID and PUBLIC_API_STAGING_CLIENT_SECRET for
+# token carries internal_api:access and team_reports:write: the repository
+# secrets PUBLIC_API_CLIENT_ID and PUBLIC_API_CLIENT_SECRET for production,
+# and PUBLIC_API_STAGING_CLIENT_ID and PUBLIC_API_STAGING_CLIENT_SECRET for
 # staging. The staging URL and Auth0 tenant are the ones
 # scripts/public_api.py documents, and the audience is the staging URL with a
 # trailing slash (API v1's docs/migration/cloud-run-operations.md); on
