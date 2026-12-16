@@ -23,10 +23,13 @@ Use the `policyengine-us-skill` for parameter knowledge. Key patterns:
 
 **State Income Tax Rates**:
 ```
-gov.states.{state}.tax.income.rate                              # Flat rate states (UT)
-gov.states.{state}.tax.income.rates.brackets[N].rate            # Graduated rate states (SC)
-gov.states.{state}.tax.income.rates.brackets[N].threshold       # Bracket thresholds (SC)
-gov.states.{state}.tax.income.main.{filing}.brackets[N].rate    # Per-filing-status rates (GA)
+gov.states.{state}.tax.income.rate                      # Flat rate states (UT)
+gov.states.{state}.tax.income.rate[N].rate              # Graduated rate states whose rate is a scale (DE, MS, RI)
+gov.states.{state}.tax.income.rates[N].rate             # Graduated rate states (SC)
+gov.states.{state}.tax.income.rates[N].threshold        # Bracket thresholds (SC)
+gov.states.{state}.tax.income.main.{filing}[N].rate     # Per-filing-status rates (GA)
+gov.states.{state}.tax.income.rates.{filing}[N].rate    # Per-filing-status rates under rates (CA)
+# A few states use other layouts (AR, IA, KS, LA, MA): check the state's tax.income parameters
 ```
 
 **Filing statuses for bracket parameters**: `single`, `joint`, `separate`, `surviving_spouse`, `head_of_household`
@@ -85,7 +88,7 @@ Format for PolicyEngine API:
 - For multi-year bills, use year-specific ranges:
   ```json
   {
-    "gov.states.ga.tax.income.main.single.brackets[0].rate": {
+    "gov.states.ga.tax.income.main.single[0].rate": {
       "2026-01-01.2026-12-31": 0.0419,
       "2027-01-01.2027-12-31": 0.0319,
       "2028-01-01.2028-12-31": 0.0219,
@@ -158,21 +161,9 @@ Before returning:
 - `Grep/Glob`: Search policyengine-us codebase if available
 - `Read`: Read existing reforms in this repo for patterns
 
-## CRITICAL: API vs Local Parameter Paths
+## Bracket parameter names
 
-The PolicyEngine **API** and **local microsimulation** use different parameter path formats for bracket-based parameters:
-
-| Format | Path |
-|--------|------|
-| **Local (policyengine-core)** | `gov.states.ga.tax.income.main.single.brackets[0].rate` |
-| **PE API** | `gov.states.ga.tax.income.main.single[0].rate` |
-
-The API strips `.brackets` from the path. The frontend `usePolicyEngineAPI.js` handles this conversion automatically with:
-```js
-rawKey.replace(/\.brackets\[(\d+)\]/g, '[$1]')
-```
-
-**Always use the local (policyengine-core) format** in `reform_params` stored in Supabase. The frontend converts on the fly when calling the API.
+Store each parameter under the model's own name, the one policyengine-core, API v1 and API v2 all take: a bracket of a scale is `gov.states.ga.tax.income.main.single[0].rate`, with no `brackets` step. The tracker's database refuses a name with a `scale.brackets[N]` step, except inside the 8 scales that the model itself calls `brackets`, which `docs/APP_V3_BILL_CONTRACT.md` lists.
 
 ## Tips
 

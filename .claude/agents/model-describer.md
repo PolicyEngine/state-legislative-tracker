@@ -148,7 +148,7 @@ For multi-year bills, the `reform` field should show the range, and the `explana
 | `gov.states.XX.tax.income.credits.retirement.*` | "Retirement Credit ..." |
 | `gov.states.XX.tax.income.credits.ss_benefits.*` | "Social Security Benefits Credit ..." |
 | `gov.states.XX.tax.income.credits.taxpayer.*` | "Taxpayer Credit ..." |
-| `gov.states.XX.tax.income.rates.brackets[N].*` | "[State] Income Tax Rate (Bracket N+1)" |
+| `gov.states.XX.tax.income.rates[N].*` | "[State] Income Tax Rate (Bracket N+1)" |
 | `gov.contrib.states.XX.*` | Look at bill name for context |
 | `gov.irs.*` | Federal tax parameter |
 
