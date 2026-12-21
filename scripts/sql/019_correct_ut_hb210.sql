@@ -14,9 +14,10 @@
 -- was written. HB 290 (2026) is now law and sets $49,000 for them and $61,000
 -- for joint filers. Section 4 of its first substitute, written while both bills
 -- were open, says that if both passed its amendments to 59-10-1047 would
--- supersede HB 210's. So this leaves the bill's change out, and its two
--- names and its write-up entry go. HB 290 was enacted without that section,
--- so leaving the change out is a choice and not something enacted law says.
+-- supersede HB 210's. So this leaves the bill's change out: its two names go,
+-- and its write-up entry now says the change isn't scored and why. HB 290 was
+-- enacted without that section, so leaving the change out is a choice and not
+-- something enacted law says.
 --
 -- "_use_reform" and "_skip_params" go too: the first names the built-in reform
 -- compute_impacts.py ran for this bill, and score_via_api.py refuses a row that
@@ -62,10 +63,15 @@ BEGIN
               "reform": "$18,696",
               "changes": [{"label": "Head of household", "baseline": "$28,045", "reform": "$18,696"}]
               }'::jsonb
+            WHEN 'Child Tax Credit Phase-out' THEN '{
+              "label": "Child Tax Credit Phase-out",
+              "baseline": "$49,000",
+              "reform": "Not scored (bill: $27,000)",
+              "explanation": "The bill starts the child tax credit''s phase-out at $27,000 for single and head-of-household filers. HB 290, enacted later, set $49,000 for them and $61,000 for joint filers, so this change isn''t scored."
+              }'::jsonb
             ELSE provision.entry
           END ORDER BY provision.position)
-        FROM jsonb_array_elements(provisions) WITH ORDINALITY AS provision(entry, position)
-        WHERE provision.entry ->> 'label' <> 'Child Tax Credit Phase-out')
+        FROM jsonb_array_elements(provisions) WITH ORDINALITY AS provision(entry, position))
   WHERE id = 'ut-hb210'
     -- Only the definition and write-up this migration was written for.
     AND md5(provisions::text) = '220477f77f04c671d47fcae33ac96bae'
