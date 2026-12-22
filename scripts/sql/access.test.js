@@ -18,6 +18,9 @@
 // - with an open policy, or an open policy and a PUBLIC grant of everything,
 //   already on the table, the migration still closes writes and leaves the
 //   privileges above.
+// - a role that isn't a superuser, as Supabase's postgres role isn't, gets the
+//   same result when it owns the table and its views. If one of the views
+//   belongs to a role it can't act for, the migration stops.
 // PUBLIC ends with no privilege on the table, its columns, its sequences or
 // its views. The service role keeps every read and write the monitors and
 // triage use. Each statement runs with the role claim PostgREST sets, so a
@@ -42,6 +45,10 @@ const MIGRATION = "016_processed_bills_rls.sql";
 // 004's pending_analysis has columns that 005's replacement drops, so Postgres
 // refuses to run both. Only 005 matches the columns the scripts use.
 const SUPERSEDED = "004_add_confidence_score.sql";
+// The live reform_impacts has reform_params, which no file here creates and
+// migrations from 016 on update. 001 creates the table.
+const CREATES_REFORM_IMPACTS = "001_create_tables.sql";
+const ADD_REFORM_PARAMS = "alter table reform_impacts add column reform_params jsonb";
 const READ_ROLES = ["anon", "authenticated"];
 // Each test replays SQL through psql, which can outlast Vitest's default
 // timeouts on a busy machine.
@@ -58,7 +65,8 @@ const ID_COLUMNS = [
   ],
 ];
 
-// The Data API's roles.
+// The Data API's roles, and an owner that, like Supabase's postgres role, isn't
+// a superuser.
 const SUPABASE_SETUP = `
 do $$ begin
   if not exists (select 1 from pg_roles where rolname = 'anon') then
@@ -69,6 +77,9 @@ do $$ begin
   end if;
   if not exists (select 1 from pg_roles where rolname = 'service_role') then
     create role service_role nologin noinherit bypassrls;
+  end if;
+  if not exists (select 1 from pg_roles where rolname = 'tracker_owner') then
+    create role tracker_owner nologin;
   end if;
 end $$;
 `;
@@ -160,6 +171,12 @@ from processed_bills pb
 where not exists (select 1 from research r where r.legiscan_bill_id = pb.bill_id)
   and pb.skipped_reason is null
 order by pb.confidence_score desc, pb.state, pb.bill_number`;
+// Hands the table, its sequence and its view to tracker_owner. The view also
+// reads research, with its owner's privileges.
+const GIVE_TO_OWNER = `
+  alter table processed_bills owner to tracker_owner;
+  alter view pending_analysis owner to tracker_owner;
+  grant select on research to tracker_owner;`;
 // What anon, authenticated and PUBLIC hold on processed_bills, its columns, the
 // sequences it owns and each view built on it, directly or through other
 // views, for every privilege type this server knows (17 adds MAINTAIN). It
@@ -348,6 +365,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       .sort();
     for (const file of files.filter((file) => file < MIGRATION)) {
       psql(url, readFileSync(path.join(SQL_DIR, file), "utf8"));
+      if (file === CREATES_REFORM_IMPACTS) psql(url, ADD_REFORM_PARAMS);
     }
     psql(url, SEED);
     anonBefore = reads("anon");
@@ -499,6 +517,56 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       "public|f|f|f|f",
       "service_role|f|f|t|f",
     ]);
+  });
+
+  describe("run by an owner that isn't a superuser", () => {
+    const migrateAsOwner = `set local role tracker_owner;\n${migrationSql}\nreset role;`;
+
+    it("closes writes and keeps every read", () => {
+      // Open the table and its view again, so the run has something to close.
+      const setup = `${GIVE_TO_OWNER}
+        alter table processed_bills disable row level security;
+        grant all on processed_bills, pending_analysis to public, anon, authenticated;`;
+      const update = changed("update processed_bills set title = 'changed'");
+      expect(asRole("anon", update, setup)).toBe(String(SEED_ROWS));
+      const migrated = `${setup}\n${migrateAsOwner}`;
+      expect(violations(report(migrated))).toEqual([]);
+      for (const role of READ_ROLES) {
+        expect(asRole(role, READS, migrated)).toBe(ownerReads());
+        expect(() => asRole(role, update, migrated)).toThrow(/42501: permission denied for table processed_bills/);
+      }
+    });
+
+    // Without the check, REVOKE only warns that it revoked nothing. The owner's
+    // read grant matters: with no privilege on the view, REVOKE fails by itself.
+    it.each([
+      ["on the table", "create view other_bills as select * from processed_bills;"],
+      [
+        "on one of the owner's own views",
+        `create view own_bills as select * from processed_bills;
+         alter view own_bills owner to tracker_owner;
+         create view other_bills as select * from own_bills;`,
+      ],
+    ])("stops at another role's view %s", (_, views) => {
+      const setup = `${GIVE_TO_OWNER}\n${views}\ngrant select on other_bills to tracker_owner;`;
+      expect(asRole("anon", changed("update other_bills set title = 'changed'"), setup)).toBe(String(SEED_ROWS));
+      expect(() => asOwner("select 1", `${setup}\n${migrateAsOwner}`)).toThrow(
+        /view other_bills belongs to \S+, which tracker_owner can't act for/,
+      );
+    });
+  });
+
+  it("closes another role's view when the role running it can act for that owner", () => {
+    const setup = `
+      create view team_bills as select * from processed_bills;
+      alter view team_bills owner to tracker_owner;
+      grant select, update on processed_bills to tracker_owner;
+      create policy "Team" on processed_bills for all to tracker_owner using (true);`;
+    const update = changed("update team_bills set title = 'changed'");
+    expect(asRole("anon", update, setup)).toBe(String(SEED_ROWS));
+    const migrated = `${setup}\n${migrationSql}`;
+    expect(() => asRole("anon", update, migrated)).toThrow(/42501: permission denied for view team_bills/);
+    expect(violations(report(migrated))).toEqual([]);
   });
 
   it("leaves PUBLIC no privilege on processed_bills, its columns, its sequences or its views", () => {
