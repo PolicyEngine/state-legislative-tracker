@@ -11,8 +11,10 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   client_credentials, client_id, client_secret and audience, the way the
   API's own .github/scripts/request_ci_server_token.sh asks. Production:
   tenant policyengine-api.uk.auth0.com, audience https://api.policyengine.org/
-  (docs/migration/cloud-run-operations.md). The client's ID must be on the
-  API's PUBLIC_API_SERVER_CLIENT_IDS (libs/server_credentials.py).
+  (docs/migration/cloud-run-operations.md). The client's grant in Auth0
+  must hold the internal_api:access permission, so that its token carries
+  it: API v1 refuses (401) a server token without it, on every route
+  (libs/server_credentials.py).
 - POST /{country}/policy {"label", "data"} -> result.policy_id; 201 new,
   200 when an identical policy exists (routes/policy_routes.py).
 - GET /{country}/economy/{policy}/over/{baseline}?region=&time_period= ->
@@ -39,9 +41,10 @@ Shapes, from PolicyEngine/policyengine-api (master, December 2026):
   a UUID anyone can open at /{country}/report/{uuid} (/v2/shared-reports).
   A team report is a user-report association with no user: API v1 holds it
   for the server client that created it, whose token must carry the
-  team_reports:write permission, so the tracker's credential is the only
-  one it needs. It names an API v1 report (legacy_report_id) or an API v2
-  report and the run its page shows (report_id, current_run_id). PATCH
+  team_reports:write permission as well as internal_api:access, so the
+  tracker's credential is the only one it needs. It names an API v1
+  report (legacy_report_id) or an API v2 report and the run its page shows
+  (report_id, current_run_id). PATCH
   /v2/team-reports/{uuid}?country_id= with either kind points it at
   another report and keeps its UUID, except that API v1 refuses (400) an
   API v1 report for a team report that names an API v2 report, and an API

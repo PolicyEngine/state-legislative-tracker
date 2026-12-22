@@ -62,25 +62,25 @@ REFORM = {
     "reform": {FLAT_RATE: {"2027": 0.0449}},
 }
 BASELINE = {FLAT_RATE: {"2027": 0.0519}}
-# A bill that changes tax brackets. Stored reforms name a bracket as
-# compute_impacts walks it (schedule.brackets[0].rate); the models, API v1's
-# policy check and API v2's catalog name it schedule[0].rate.
+# A bill that changes tax brackets. Stored reforms name each bracket as the
+# model does (schedule[0].rate), the name API v1's policy check and API v2's
+# catalog take.
 SINGLE_SCHEDULE = "gov.states.ga.tax.income.main.single"
 JOINT_SCHEDULE = "gov.states.ga.tax.income.main.joint"
 # A scale that is itself called brackets, as gov.irs.income.amt.brackets
 # and gov.contrib.states.ky.hb13.brackets are: the model names its first
-# bracket's rate AMT_SCHEDULE[0].rate, which is also a stored name.
+# bracket's rate AMT_SCHEDULE[0].rate.
 AMT_SCHEDULE = "gov.irs.income.amt.brackets"
 BRACKET_REFORM = {
     "id": "ga-hb99-2027",
     "state": "GA",
     "label": "GA HB 99",
     "reform": {
-        f"{SINGLE_SCHEDULE}.brackets[0].rate": {"2027": 0.01},
-        f"{SINGLE_SCHEDULE}.brackets[1].threshold": {"2027": 1_000},
-        f"{JOINT_SCHEDULE}.brackets[0].rate": {"2027": 0.02},
+        f"{SINGLE_SCHEDULE}[0].rate": {"2027": 0.01},
+        f"{SINGLE_SCHEDULE}[1].threshold": {"2027": 1_000},
+        f"{JOINT_SCHEDULE}[0].rate": {"2027": 0.02},
         # _skip_params matches the stored names.
-        "_skip_params": [f"{JOINT_SCHEDULE}.brackets"],
+        "_skip_params": [JOINT_SCHEDULE],
     },
 }
 BRACKET_POLICY_DATA = {
@@ -364,64 +364,6 @@ def _parameters(*names, missing=()):
     )
 
 
-class ModelParameter:
-    """A policyengine-core Parameter: its name, and its value at a date."""
-
-    def __init__(self, name, value):
-        self.name = name
-        self.value = value
-
-    def __call__(self, period):
-        return self.value
-
-
-class ModelScale:
-    """A policyengine-core ParameterScale as compute_impacts walks it: its
-    brackets in .brackets, each named scale[N] (its rate scale[N].rate),
-    and indexing the scale gives the same bracket. Checked against
-    policyengine-core with a parameter tree loaded from YAML files."""
-
-    def __init__(self, name, count):
-        self.name = name
-        self.brackets = [
-            types.SimpleNamespace(
-                name=f"{name}[{index}]",
-                rate=ModelParameter(f"{name}[{index}].rate", 0.01 * (index + 1)),
-                threshold=ModelParameter(f"{name}[{index}].threshold", 1_000 * index),
-            )
-            for index in range(count)
-        ]
-
-    def __getitem__(self, index):
-        return self.brackets[index]
-
-
-def _model_tree():
-    """The parts of policyengine-us's parameter tree these tests name."""
-    main = types.SimpleNamespace(
-        single=ModelScale(SINGLE_SCHEDULE, 2),
-        joint=ModelScale(JOINT_SCHEDULE, 2),
-        flat_rate=ModelParameter(FLAT_RATE, 0.0519),
-    )
-    amt = types.SimpleNamespace(brackets=ModelScale(AMT_SCHEDULE, 2))
-    return types.SimpleNamespace(
-        gov=types.SimpleNamespace(
-            states=types.SimpleNamespace(
-                ga=types.SimpleNamespace(
-                    tax=types.SimpleNamespace(income=types.SimpleNamespace(main=main))
-                )
-            ),
-            irs=types.SimpleNamespace(income=types.SimpleNamespace(amt=amt)),
-        )
-    )
-
-
-@pytest.fixture
-def installed_model(monkeypatch):
-    """policyengine-us installed, as the score workflow installs it."""
-    monkeypatch.setattr(sv, "_model_parameters", _model_tree, raising=False)
-
-
 # ============== client: API v2 policies ==============
 
 
@@ -481,7 +423,7 @@ def test_api_v2_policy_stops_on_parameters_the_catalog_lacks():
     assert not session.made("POST", "/v2/policies")
 
 
-def test_a_bracket_policy_finds_its_parameters_in_the_catalog(installed_model):
+def test_a_bracket_policy_finds_its_parameters_in_the_catalog():
     names = sorted(BRACKET_POLICY_DATA)
     session = FakeSession(
         {
@@ -1072,71 +1014,30 @@ def test_api_v2_scoring_stops_on_a_run_that_succeeds_with_no_result():
     assert api.kinds() == ["v2 policy", "v2 report", "v2 read"]
 
 
-def test_policy_data_names_brackets_as_the_models_do(installed_model):
+def test_policy_data_sends_a_bracket_bills_names_as_they_are():
     assert sv.policy_data(BRACKET_REFORM["reform"]) == BRACKET_POLICY_DATA
 
 
 @pytest.mark.parametrize(
-    ("stored", "model"),
+    "name",
     [
-        (f"{SINGLE_SCHEDULE}.brackets[1].rate", f"{SINGLE_SCHEDULE}[1].rate"),
-        (f"{SINGLE_SCHEDULE}[1].rate", f"{SINGLE_SCHEDULE}[1].rate"),
-        # A scale called brackets: the text alone reads like the first case,
-        # but the model's name is the stored one.
-        (f"{AMT_SCHEDULE}[0].rate", f"{AMT_SCHEDULE}[0].rate"),
-        (f"{AMT_SCHEDULE}.brackets[1].threshold", f"{AMT_SCHEDULE}[1].threshold"),
-        (FLAT_RATE, FLAT_RATE),
+        f"{SINGLE_SCHEDULE}[1].rate",
+        f"{AMT_SCHEDULE}[0].rate",
+        f"{AMT_SCHEDULE}[1].threshold",
+        FLAT_RATE,
     ],
-    ids=["schedule", "model name", "scale called brackets", "its brackets", "plain"],
+    ids=["schedule", "scale called brackets", "its threshold", "plain"],
 )
-def test_policy_data_reads_each_bracket_name_from_the_model(
-    installed_model, stored, model
-):
-    assert sv.policy_data({stored: {"2027": 0.01}}) == {
-        model: {"2027-01-01.2100-12-31": 0.01}
+def test_policy_data_sends_each_name_as_it_is(monkeypatch, name):
+    # The API refuses a name the model lacks, so policy_data reads no model
+    # and needs no policyengine-us installed.
+    def model_parameters():
+        raise AssertionError("policy_data read policyengine-us's parameter tree")
+
+    monkeypatch.setattr(sv, "_model_parameters", model_parameters)
+    assert sv.policy_data({name: {"2027": 0.01}}) == {
+        name: {"2027-01-01.2100-12-31": 0.01}
     }
-
-
-def test_two_stored_names_for_one_parameter_are_refused(installed_model):
-    # compute_impacts applies both; one would quietly replace the other.
-    with pytest.raises(ValueError, match=r"both name"):
-        sv.policy_data(
-            {
-                f"{SINGLE_SCHEDULE}.brackets[0].rate": {"2027": 0.01},
-                f"{SINGLE_SCHEDULE}[0].rate": {"2028": 0.02},
-            }
-        )
-
-
-def test_a_bracket_name_the_model_lacks_is_refused(installed_model):
-    with pytest.raises(ValueError, match=r"brackets\[5\]"):
-        sv.policy_data({f"{SINGLE_SCHEDULE}.brackets[5].rate": {"2027": 0.01}})
-
-
-def test_a_run_builds_the_model_once(monkeypatch):
-    # Building policyengine-us's parameter tree takes seconds; policy_data
-    # and baseline_values read the same one.
-    built = []
-
-    class CountryTaxBenefitSystem:
-        def __init__(self):
-            built.append(self)
-            self.parameters = _model_tree()
-
-    monkeypatch.setitem(
-        sys.modules,
-        "policyengine_us",
-        types.SimpleNamespace(CountryTaxBenefitSystem=CountryTaxBenefitSystem),
-    )
-    model_parameters = _method(sv, "_model_parameters")
-    model_parameters.cache_clear()
-    try:
-        assert sv.policy_data(BRACKET_REFORM["reform"]) == BRACKET_POLICY_DATA
-        current_law = sv.baseline_values({"reform": BRACKET_REFORM["reform"]})
-        assert current_law[f"{SINGLE_SCHEDULE}.brackets[0].rate"] == {"2027": 0.01}
-        assert len(built) == 1
-    finally:
-        model_parameters.cache_clear()
 
 
 def test_a_policyengine_us_that_fails_to_build_stops_the_run(monkeypatch):
@@ -1161,31 +1062,7 @@ def test_a_policyengine_us_that_fails_to_build_stops_the_run(monkeypatch):
 
 
 @pytest.mark.parametrize("report_api", ["v1", "v2"])
-def test_a_baseline_the_model_lacks_stops_before_any_policy_is_made(
-    installed_model, report_api
-):
-    reform = {
-        **BRACKET_REFORM,
-        "baseline": {f"{SINGLE_SCHEDULE}.brackets[9].rate": {"2027": 0.01}},
-    }
-    api = FakeAPI()
-    with pytest.raises(ValueError, match=r"brackets\[9\]"):
-        sv.score(api, reform, [2027], report_api=report_api, **QUIET)
-    assert api.policies == []
-
-
-def test_a_bracket_name_needs_policyengine_us_installed(monkeypatch):
-    monkeypatch.setattr(sv, "_model_parameters", lambda: None, raising=False)
-    with pytest.raises(ValueError, match="policyengine-us"):
-        sv.policy_data(BRACKET_REFORM["reform"])
-    # Names with no bracket step are the model's already.
-    assert sv.policy_data(REFORM["reform"]) == {
-        FLAT_RATE: {"2027-01-01.2100-12-31": 0.0449}
-    }
-
-
-@pytest.mark.parametrize("report_api", ["v1", "v2"])
-def test_a_bracket_bill_is_scored_through_either_api(installed_model, report_api):
+def test_a_bracket_bill_is_scored_through_either_api(report_api):
     parameters = inspect.signature(sv.score).parameters
     assert "report_api" in parameters, "score() has no report_api"
     api = FakeAPI()
