@@ -41,7 +41,7 @@ if (process.env.TRACKER_TEST_POSTGRES_REQUIRED === "1" && !ADMIN_URL) {
   throw new Error("TRACKER_TEST_POSTGRES_REQUIRED is set but TRACKER_TEST_POSTGRES_URL is not");
 }
 const SQL_DIR = path.resolve(__dirname);
-const MIGRATION = "016_processed_bills_rls.sql";
+const MIGRATION = "023_processed_bills_rls.sql";
 // 004's pending_analysis has columns that 005's replacement drops, so Postgres
 // refuses to run both. Only 005 matches the columns the scripts use.
 const SUPERSEDED = "004_add_confidence_score.sql";
@@ -181,7 +181,7 @@ const GIVE_TO_OWNER = `
 // sequences it owns and each view built on it, directly or through other
 // views, for every privilege type this server knows (17 adds MAINTAIN). It
 // finds the sequences through pg_get_serial_sequence and the views through
-// information_schema, not through the catalog walks 016 runs.
+// information_schema, not through the catalog walks 023 runs.
 const REPORT = `
 with recursive
   roles(role) as (values ('anon'::name), ('authenticated'::name), ('public'::name)),
@@ -444,7 +444,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       const federal = asOwner("select count(*) from federal_bills_feed", views);
       expect(Number(federal)).toBeGreaterThan(0);
       expect(asRole(role, changed("update federal_bills_feed set title = 'changed'"), views)).toBe(federal);
-      // Running 016 closes both; a later CREATE OR REPLACE keeps it closed.
+      // Running 023 closes both; a later CREATE OR REPLACE keeps it closed.
       const closed = `${views};\n${migrationSql}\n${PENDING_ANALYSIS_ANTI_JOIN}`;
       for (const view of ["bills_feed", "federal_bills_feed", "pending_analysis"]) {
         for (const write of [

@@ -118,10 +118,10 @@ scripts/sql/001_create_tables.sql
 scripts/sql/002_add_provisions.sql
 scripts/sql/003_add_dataset_hashes.sql
 scripts/sql/005_add_reform_type.sql
-scripts/sql/016_processed_bills_rls.sql
+scripts/sql/023_processed_bills_rls.sql
 ```
 
-016 turns on row level security for `processed_bills`, which brings any policy already on the table into force. List those policies before running it:
+023 turns on row level security for `processed_bills`, which brings any policy already on the table into force. List those policies before running it:
 
 ```sql
 select policyname, permissive, roles, cmd, qual, with_check
@@ -131,7 +131,7 @@ where schemaname = 'public' and tablename = 'processed_bills';
 
 Check whether existing restrictive `SELECT` or `ALL` policies will filter the
 bill feed for `anon` or `authenticated`. Verify that the writers use the
-Supabase service key before applying 016. If they don't, they lose their writes
+Supabase service key before applying 023. If they don't, they lose their writes
 as soon as it runs.
 
 Also list the views built on the table, directly or through other views, and
@@ -153,7 +153,7 @@ from dependents join pg_class as v using (oid)
 where v.relkind = 'v';
 ```
 
-016 stops without changing anything if `can_change` is false for any view, since
+023 stops without changing anything if `can_change` is false for any view, since
 it couldn't take away that view's write grants. The migration preserves existing
 read access to dependent views for `anon`, `authenticated` and `service_role`,
 including column-level access. Run it again after creating or recreating a
