@@ -156,9 +156,6 @@ export default function ReformAnalyzer({ reformConfig, stateAbbr, bill }) {
     track("household_calculated", {
       state_abbr: stateAbbr,
       reform_id: reformConfig.id,
-      income: householdInputs.income,
-      is_married: householdInputs.isMarried,
-      num_children: householdInputs.childrenAges.length,
       year: householdInputs.year,
     });
     try {
