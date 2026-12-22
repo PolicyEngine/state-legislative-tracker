@@ -19,8 +19,11 @@
 //   already on the table, the migration still closes writes and leaves the
 //   privileges above.
 // - a role that isn't a superuser, as Supabase's postgres role isn't, gets the
-//   same result when it owns the table and its views. If one of the views
-//   belongs to a role it can't act for, the migration stops.
+//   same result when it owns the table and its views, or inherits the role
+//   that owns them. If one of the views belongs to a role it can't act for,
+//   the migration stops;
+// - if either role could still write the table, its sequences or its views
+//   through a grant that a role other than the owner made, the migration stops.
 // PUBLIC ends with no privilege on the table, its columns, its sequences or
 // its views. The service role keeps every read and write the monitors and
 // triage use. Each statement runs with the role claim PostgREST sets, so a
@@ -122,6 +125,9 @@ create table processed_bills (
   legiscan_url text,
   skipped_reason text
 );
+-- Autovacuum can deadlock with a test that changes the table's grants and then
+-- runs 023 in the same transaction.
+alter table processed_bills set (autovacuum_enabled = false);
 `;
 // Bills shaped like each writer's rows. LegiScan ids carry a federal bill, a
 // skipped bill, scores of 0 and null and a bill with no action date.
@@ -526,10 +532,14 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       // Open the table and its view again, so the run has something to close.
       const setup = `${GIVE_TO_OWNER}
         alter table processed_bills disable row level security;
-        grant all on processed_bills, pending_analysis to public, anon, authenticated;`;
+        grant all on processed_bills, pending_analysis to public, anon, authenticated;
+        grant all on sequence ${sequence} to public, anon, authenticated;`;
+      const rowSecurity = "select relrowsecurity from pg_class where oid = 'processed_bills'::regclass";
+      expect(asOwner(rowSecurity, setup)).toBe("f");
       const update = changed("update processed_bills set title = 'changed'");
       expect(asRole("anon", update, setup)).toBe(String(SEED_ROWS));
       const migrated = `${setup}\n${migrateAsOwner}`;
+      expect(asOwner(rowSecurity, migrated)).toBe("t");
       expect(violations(report(migrated))).toEqual([]);
       for (const role of READ_ROLES) {
         expect(asRole(role, READS, migrated)).toBe(ownerReads());
@@ -551,12 +561,50 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       const setup = `${GIVE_TO_OWNER}\n${views}\ngrant select on other_bills to tracker_owner;`;
       expect(asRole("anon", changed("update other_bills set title = 'changed'"), setup)).toBe(String(SEED_ROWS));
       expect(() => asOwner("select 1", `${setup}\n${migrateAsOwner}`)).toThrow(
-        /view other_bills belongs to \S+, which tracker_owner can't act for/,
+        /ERROR:\s+P0001: view other_bills belongs to \S+, which tracker_owner can't act for/,
       );
+    });
+
+    it("closes the view of a role whose privileges it inherits", () => {
+      const setup = `${GIVE_TO_OWNER}
+        create role view_owner nologin;
+        grant view_owner to tracker_owner;
+        create view team_bills as select * from processed_bills;
+        alter view team_bills owner to view_owner;
+        grant select, update on processed_bills to view_owner;
+        create policy "Team" on processed_bills for all to view_owner using (true);`;
+      const update = changed("update team_bills set title = 'changed'");
+      expect(asRole("anon", update, setup)).toBe(String(SEED_ROWS));
+      const migrated = `${setup}\n${migrateAsOwner}`;
+      expect(() => asRole("anon", update, migrated)).toThrow(/42501: permission denied for view team_bills/);
+      expect(violations(report(migrated))).toEqual([]);
     });
   });
 
-  it("closes another role's view when the role running it can act for that owner", () => {
+  // REVOKE leaves these grants in place without a warning.
+  it.each(
+    READ_ROLES.flatMap((role) => [
+      [role, "pending_analysis", "update", "pending_analysis", role],
+      [role, "one column of pending_analysis", "update (title)", "pending_analysis", role],
+      [role, "pending_analysis through PUBLIC", "delete", "pending_analysis", "public"],
+      [role, "processed_bills", "truncate", "processed_bills", role],
+      [role, "one column of processed_bills", "insert (bill_id)", "processed_bills", role],
+      [role, "the table's sequence", "usage", null, role],
+    ]),
+  )("stops if %s can still write %s, as a role other than the owner granted it", (role, _, privilege, relation, grantee) => {
+    const object = relation ?? `sequence ${sequence}`;
+    const setup = `
+      create role grantor nologin;
+      grant ${privilege} on ${object} to grantor with grant option;
+      set local role grantor;
+      grant ${privilege} on ${object} to ${grantee};
+      reset role;`;
+    expect(() => asOwner("select 1", `${setup}\n${migrationSql}`)).toThrow(
+      new RegExp(`ERROR:\\s+P0001: write access remains: .*${role} on ${relation ?? sequence}\\b`),
+    );
+  });
+
+  it("closes another role's view when a superuser runs it", () => {
     const setup = `
       create view team_bills as select * from processed_bills;
       alter view team_bills owner to tracker_owner;

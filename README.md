@@ -153,11 +153,16 @@ from dependents join pg_class as v using (oid)
 where v.relkind = 'v';
 ```
 
-023 stops without changing anything if `can_change` is false for any view, since
-it couldn't take away that view's write grants. The migration preserves existing
-read access to dependent views for `anon`, `authenticated` and `service_role`,
-including column-level access. Run it again after creating or recreating a
-dependent view to remove write privileges supplied by default grants.
+Run that query as the role that will run 023. If `can_change` is false for any
+view, even a read-only one, 023 stops without changing anything. It also stops
+without changing anything if `anon` or `authenticated` could still write the
+table, its ID sequence or a view afterwards, because a role other than the owner
+granted the access.
+
+The migration preserves existing read access to dependent views for `anon`,
+`authenticated` and `service_role`, including column-level access. Run it again
+after creating or recreating a dependent view to remove write privileges supplied
+by default grants.
 
 ## Deployment
 

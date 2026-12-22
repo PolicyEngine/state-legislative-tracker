@@ -11,6 +11,8 @@ DECLARE
   view_owner name;
   read_grants text[];
   read_grant text;
+  relations regclass[] := ARRAY['public.processed_bills'::regclass];
+  still_open text;
 BEGIN
   ALTER TABLE public.processed_bills ENABLE ROW LEVEL SECURITY;
 
@@ -54,6 +56,7 @@ BEGIN
   LOOP
     EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC, anon, authenticated', seq);
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO service_role', seq);
+    relations := relations || seq;
   END LOOP;
 
   -- Ordinary views can write with their owner's privileges. Remove the API
@@ -80,8 +83,8 @@ BEGIN
     )
     SELECT oid::regclass FROM dependents
   LOOP
-    -- A role that can't act for a view's owner gets only a warning from REVOKE,
-    -- and the view stays writable. Stop, which undoes the whole block.
+    -- REVOKE changes nothing on a view whose owner this role can't act for, and
+    -- it may only warn. Stop, which undoes the whole block.
     SELECT pg_get_userbyid(v.relowner) INTO view_owner
     FROM pg_class AS v
     WHERE v.oid = dependent AND NOT pg_has_role(current_user, v.relowner, 'USAGE');
@@ -112,6 +115,23 @@ BEGIN
     FOREACH read_grant IN ARRAY coalesce(read_grants, ARRAY[]::text[]) LOOP
       EXECUTE read_grant;
     END LOOP;
+    relations := relations || dependent;
   END LOOP;
+
+  -- REVOKE takes away the owner's grants, not those another role made with a
+  -- grant option. Stop if a reader role can still write anything above.
+  SELECT string_agg(format('%s on %s', reader, c.oid::regclass), ', ' ORDER BY reader, c.oid)
+    INTO still_open
+  FROM pg_class AS c, (VALUES ('anon'::name), ('authenticated')) AS readers(reader)
+  WHERE c.oid = ANY (relations)
+    AND CASE c.relkind
+      WHEN 'S' THEN has_sequence_privilege(reader, c.oid, 'USAGE, UPDATE')
+      ELSE has_table_privilege(reader, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+        OR has_any_column_privilege(reader, c.oid, 'INSERT, UPDATE')
+    END;
+  IF still_open IS NOT NULL THEN
+    RAISE EXCEPTION 'write access remains: %', still_open
+      USING HINT = 'Another role granted it. Revoke it as that role, then run this migration again.';
+  END IF;
 END
 $migration$;
