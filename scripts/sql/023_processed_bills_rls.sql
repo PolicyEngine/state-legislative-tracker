@@ -9,9 +9,10 @@ DECLARE
   seq regclass;
   dependent regclass;
   view_owner name;
-  read_grants text[];
-  read_grant text;
   relations regclass[] := ARRAY['public.processed_bills'::regclass];
+  -- Every table privilege but SELECT. Postgres 17 adds MAINTAIN.
+  writes text := 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'
+    || CASE WHEN current_setting('server_version_num')::int >= 170000 THEN ', MAINTAIN' ELSE '' END;
   still_open text;
 BEGIN
   ALTER TABLE public.processed_bills ENABLE ROW LEVEL SECURITY;
@@ -38,9 +39,9 @@ BEGIN
   CREATE POLICY "Deny public delete on processed_bills" ON public.processed_bills
     AS RESTRICTIVE FOR DELETE TO anon, authenticated USING (false);
 
-  -- RLS doesn't cover TRUNCATE. REVOKE ALL also covers corresponding column
-  -- grants and privileges newer Postgres versions add (17's MAINTAIN).
-  REVOKE ALL ON public.processed_bills FROM PUBLIC, anon, authenticated;
+  -- RLS doesn't cover TRUNCATE. Revoking a table privilege also revokes it on
+  -- each column. Leave SELECT alone: a view's owner may read through PUBLIC.
+  EXECUTE format('REVOKE %s ON public.processed_bills FROM PUBLIC, anon, authenticated', writes);
   GRANT SELECT ON public.processed_bills TO anon, authenticated;
   GRANT SELECT, INSERT, UPDATE, DELETE ON public.processed_bills TO service_role;
 
@@ -59,9 +60,8 @@ BEGIN
     relations := relations || seq;
   END LOOP;
 
-  -- Ordinary views can write with their owner's privileges. Remove the API
-  -- reader roles' write grants on direct and nested views, and retain their
-  -- and service_role's existing read access. New or recreated views receive
+  -- Ordinary views can write with their owner's privileges, so take the same
+  -- privileges off direct and nested views. New or recreated views receive
   -- their creator's default privileges, so run this migration again then.
   FOR dependent IN
     WITH RECURSIVE dependents AS (
@@ -83,8 +83,9 @@ BEGIN
     )
     SELECT oid::regclass FROM dependents
   LOOP
-    -- REVOKE changes nothing on a view whose owner this role can't act for, and
-    -- it may only warn. Stop, which undoes the whole block.
+    -- With SELECT but no grant options, REVOKE can warn and leave grants
+    -- intact. Require the owner's privileges before changing a view. Stopping
+    -- undoes the whole block.
     SELECT pg_get_userbyid(v.relowner) INTO view_owner
     FROM pg_class AS v
     WHERE v.oid = dependent AND NOT pg_has_role(current_user, v.relowner, 'USAGE');
@@ -93,33 +94,12 @@ BEGIN
         USING HINT = 'Change the view''s owner, or run this migration as a role that can act for it.';
     END IF;
 
-    -- Capture SELECT before revoking it, including access via PUBLIC and
-    -- access limited to specific columns.
-    SELECT array_agg(format('GRANT SELECT%s ON %s TO %I', columns, dependent, reader))
-      INTO read_grants
-    FROM (
-      SELECT reader, CASE
-        WHEN has_table_privilege(reader, dependent::oid, 'SELECT') THEN ''
-        ELSE (
-          SELECT ' (' || string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum) || ')'
-          FROM pg_attribute AS a
-          WHERE a.attrelid = dependent AND a.attnum > 0 AND NOT a.attisdropped
-            AND has_column_privilege(reader, dependent::oid, a.attnum, 'SELECT')
-        )
-      END AS columns
-      FROM (VALUES ('anon'::name), ('authenticated'), ('service_role')) AS readers(reader)
-    ) AS reads
-    WHERE columns IS NOT NULL;
-
-    EXECUTE format('REVOKE ALL ON %s FROM PUBLIC, anon, authenticated', dependent);
-    FOREACH read_grant IN ARRAY coalesce(read_grants, ARRAY[]::text[]) LOOP
-      EXECUTE read_grant;
-    END LOOP;
+    EXECUTE format('REVOKE %s ON %s FROM PUBLIC, anon, authenticated', writes, dependent);
     relations := relations || dependent;
   END LOOP;
 
-  -- REVOKE takes away the owner's grants, not those another role made with a
-  -- grant option. Stop if a reader role can still write anything above.
+  -- REVOKE leaves grants that another role made with a grant option. Stop if a
+  -- reader role can still write anything above, by any route.
   SELECT string_agg(format('%s on %s', reader, c.oid::regclass), ', ' ORDER BY reader, c.oid)
     INTO still_open
   FROM pg_class AS c, (VALUES ('anon'::name), ('authenticated')) AS readers(reader)
@@ -131,7 +111,7 @@ BEGIN
     END;
   IF still_open IS NOT NULL THEN
     RAISE EXCEPTION 'write access remains: %', still_open
-      USING HINT = 'Another role granted it. Revoke it as that role, then run this migration again.';
+      USING HINT = 'Another role granted it, or the reader inherits it from a role it belongs to. Remove that grant or membership, then run this migration again.';
   END IF;
 END
 $migration$;

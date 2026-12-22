@@ -23,10 +23,12 @@
 //   that owns them. If one of the views belongs to a role it can't act for,
 //   the migration stops;
 // - if either role could still write the table, its sequences or its views
-//   through a grant that a role other than the owner made, the migration stops.
-// PUBLIC ends with no privilege on the table, its columns, its sequences or
-// its views. The service role keeps every read and write the monitors and
-// triage use. Each statement runs with the role claim PostgREST sets, so a
+//   through a grant that a role other than the owner made, the migration stops;
+// - when it stops, it changes nothing.
+// PUBLIC ends with no privilege but SELECT on the table, its columns and its
+// views, and none on its sequences. The migration revokes no SELECT, because a
+// view's owner may read the table through PUBLIC. The service role keeps every
+// read and write the monitors and triage use. Each statement runs with the role claim PostgREST sets, so a
 // policy that reads auth.role() sees what it would see on a real request.
 
 import { spawnSync } from "node:child_process";
@@ -240,11 +242,13 @@ with recursive
     from views as v, roles, column_privileges)
 select jsonb_agg(to_jsonb(checks) order by kind, object, role, privilege) from checks`;
 const TABLE_PRIVILEGES = ["DELETE", "INSERT", "REFERENCES", "SELECT", "TRIGGER", "TRUNCATE", "UPDATE"];
-// anon and authenticated keep SELECT on the table, its columns and its views,
-// and nothing else. PUBLIC keeps nothing, and no column grant names any of them.
-const allowed = ({ kind, role, privilege }) =>
-  role !== "public" && privilege === "SELECT" && kind !== "sequence" && kind !== "column grant";
-const violations = (checks) => checks.filter((check) => check.held !== allowed(check));
+// anon and authenticated hold SELECT on the table, its columns and its views,
+// and nothing else. PUBLIC may hold SELECT there too, and nothing else.
+const isRead = ({ kind, privilege }) => privilege === "SELECT" && kind !== "sequence";
+const violations = (checks) =>
+  checks.filter((check) =>
+    isRead(check) ? !check.held && check.role !== "public" && check.kind !== "column grant" : check.held,
+  );
 
 // Bills with ids below 10,000,000, where LegiScan's sit, in
 // openstates_monitor.py's 10,000,000 to 99,999,999 and in congress_monitor.py's
@@ -508,8 +512,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       grant select (bill_id) on limited_bills to public;
       grant select on limited_bills to authenticated;
       create view internal_bills as select * from limited_bills;
-      revoke all on internal_bills from anon, authenticated, service_role;
-      ${migrationSql}`;
+      revoke all on internal_bills from anon, authenticated, service_role;`;
     const privileges = `
       select role, has_table_privilege(role, 'internal_bills', 'SELECT'),
         has_table_privilege(role, 'limited_bills', 'SELECT'),
@@ -517,12 +520,9 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
         has_column_privilege(role, 'limited_bills', 'title', 'SELECT')
       from (values ('anon'::name), ('authenticated'), ('public'), ('service_role')) as roles(role)
       order by role`;
-    expect(asOwner(privileges, setup).split("\n")).toEqual([
-      "anon|f|f|t|f",
-      "authenticated|f|t|t|t",
-      "public|f|f|f|f",
-      "service_role|f|f|t|f",
-    ]);
+    const reads = ["anon|f|f|t|f", "authenticated|f|t|t|t", "public|f|f|t|f", "service_role|f|f|t|f"];
+    expect(asOwner(privileges, setup).split("\n")).toEqual(reads);
+    expect(asOwner(privileges, `${setup}\n${migrationSql}`).split("\n")).toEqual(reads);
   });
 
   describe("run by an owner that isn't a superuser", () => {
@@ -579,6 +579,37 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       expect(() => asRole("anon", update, migrated)).toThrow(/42501: permission denied for view team_bills/);
       expect(violations(report(migrated))).toEqual([]);
     });
+
+    // A view reads with its owner's privileges, so these compare the rows each
+    // role gets, not the privileges it holds on the view.
+    it.each([
+      ["processed_bills", "grant select on processed_bills to public;", "processed_bills"],
+      ["two columns of processed_bills", "grant select (bill_id, title) on processed_bills to public;", "processed_bills"],
+      [
+        "a view on processed_bills",
+        `create view base_bills as select bill_id, title from processed_bills;
+         alter view base_bills owner to tracker_owner;
+         revoke all on base_bills from anon, authenticated, service_role;
+         grant select on base_bills to public;`,
+        "base_bills",
+      ],
+    ])("keeps a view working when its owner reads %s only through PUBLIC", (_, grant, source) => {
+      const setup = `${GIVE_TO_OWNER}
+        create role view_owner nologin;
+        grant view_owner to tracker_owner;
+        alter table processed_bills disable row level security;
+        ${grant}
+        create view team_bills as select bill_id, title from ${source};
+        alter view team_bills owner to view_owner;`;
+      const rows = "select bill_id, title from team_bills order by bill_id";
+      const migrated = `${setup}\n${migrateAsOwner}`;
+      for (const role of [...READ_ROLES, "service_role"]) {
+        const before = asRole(role, rows, setup);
+        expect(before.split("\n")).toHaveLength(SEED_ROWS);
+        expect(asRole(role, rows, migrated)).toBe(before);
+      }
+      expect(violations(report(migrated))).toEqual([]);
+    });
   });
 
   // REVOKE leaves these grants in place without a warning.
@@ -604,6 +635,20 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     );
   });
 
+  it("closes a view whose schema and name need quoting, and keeps its reads", () => {
+    const setup = `
+      create schema "Other Schema";
+      grant usage on schema "Other Schema" to anon;
+      create view "Other Schema"."Bills, 100%s" as select bill_id, title from processed_bills;
+      grant select, update on "Other Schema"."Bills, 100%s" to anon;`;
+    const rows = 'select * from "Other Schema"."Bills, 100%s" order by bill_id';
+    const update = changed(`update "Other Schema"."Bills, 100%s" set title = 'changed'`);
+    expect(asRole("anon", update, setup)).toBe(String(SEED_ROWS));
+    const migrated = `${setup}\n${migrationSql}`;
+    expect(asRole("anon", rows, migrated)).toBe(asRole("anon", rows, setup));
+    expect(() => asRole("anon", update, migrated)).toThrow(/42501: permission denied for view Bills, 100%s/);
+  });
+
   it("closes another role's view when a superuser runs it", () => {
     const setup = `
       create view team_bills as select * from processed_bills;
@@ -617,7 +662,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     expect(violations(report(migrated))).toEqual([]);
   });
 
-  it("leaves PUBLIC no privilege on processed_bills, its columns, its sequences or its views", () => {
+  it("leaves PUBLIC nothing but reads on processed_bills, its columns, its sequences or its views", () => {
     const grants = `
       grant all on processed_bills to public;
       grant insert (id, bill_id), update (title), references (bill_id) on processed_bills to public;
@@ -672,6 +717,33 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       "Public read processed_bills",
       "Service write processed_bills",
     ]);
+  });
+
+  // Each statement commits here, as in the SQL editor. The final check stops the
+  // run, so the changes before it have to be undone.
+  it("changes nothing when it stops", () => {
+    const state = `
+      select relrowsecurity, relacl from pg_class where oid = 'processed_bills'::regclass;
+      select policyname from pg_policies where tablename = 'processed_bills' order by 1`;
+    const role = `inherited_${name}`;
+    try {
+      psql(
+        url,
+        `create role ${role} nologin;
+         grant update on pending_analysis to ${role};
+         alter role anon inherit;
+         grant ${role} to anon;
+         alter table processed_bills disable row level security;
+         drop policy "Deny public update on processed_bills" on processed_bills;
+         grant all on processed_bills to anon;`,
+      );
+      const before = psql(url, state);
+      expect(() => psql(url, migrationSql)).toThrow(/P0001: write access remains: anon on pending_analysis/);
+      expect(psql(url, state)).toBe(before);
+    } finally {
+      psql(url, `alter role anon noinherit; drop owned by ${role}; drop role ${role};\n${migrationSql}`);
+    }
+    expect(violations(report())).toEqual([]);
   });
 
   it("can run again", () => {

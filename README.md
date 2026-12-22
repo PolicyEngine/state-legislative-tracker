@@ -157,12 +157,22 @@ Run that query as the role that will run 023. If `can_change` is false for any
 view, even a read-only one, 023 stops without changing anything. It also stops
 without changing anything if `anon` or `authenticated` could still write the
 table, its ID sequence or a view afterwards, because a role other than the owner
-granted the access.
+granted the access or they inherit it from another role. Remove that grant, as
+the role that made it, or that membership. If either role has passed on a grant
+of its own, 023 stops with `dependent privileges exist`.
 
-The migration preserves existing read access to dependent views for `anon`,
-`authenticated` and `service_role`, including column-level access. Run it again
-after creating or recreating a dependent view to remove write privileges supplied
-by default grants.
+023 doesn't look inside functions, or at rules on other tables. Before running
+it, check that no `SECURITY DEFINER` function, trigger or rule that `anon` or
+`authenticated` can use writes `processed_bills`.
+
+The migration gives `anon` and `authenticated` `SELECT` on every column of
+`processed_bills`, even if they could read only some before. It revokes no
+`SELECT` privilege on the table or its views, so views keep working for everyone
+who can read them, unless an existing policy filters the rows their owners see.
+Check the app's own reads after running it.
+
+Run 023 again after creating or recreating a dependent view, to remove write
+privileges supplied by default grants.
 
 ## Deployment
 
