@@ -74,7 +74,7 @@ def is_site_file(path, dist_path):
         resolved = os.path.realpath(path)
     except ValueError:  # a null byte
         return False
-    return resolved.startswith(site + os.sep) and os.path.isfile(resolved)
+    return resolved.startswith(site + os.sep) and os.path.isfile(path)
 
 
 @app.function(

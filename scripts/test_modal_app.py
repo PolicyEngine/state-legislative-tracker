@@ -50,6 +50,7 @@ def test_serves_the_sites_own_files(is_site_file, site, path):
         "GA/../../outside.txt",
         "../dist-old/index.html",
         "missing.html",
+        "index.html/",
         "GA",
         "",
         "index.html\0",
