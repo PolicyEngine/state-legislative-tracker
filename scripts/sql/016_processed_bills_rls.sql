@@ -8,6 +8,7 @@ DO $migration$
 DECLARE
   seq regclass;
   dependent regclass;
+  view_owner name;
   read_grants text[];
   read_grant text;
 BEGIN
@@ -79,6 +80,16 @@ BEGIN
     )
     SELECT oid::regclass FROM dependents
   LOOP
+    -- A role that can't act for a view's owner gets only a warning from REVOKE,
+    -- and the view stays writable. Stop, which undoes the whole block.
+    SELECT pg_get_userbyid(v.relowner) INTO view_owner
+    FROM pg_class AS v
+    WHERE v.oid = dependent AND NOT pg_has_role(current_user, v.relowner, 'USAGE');
+    IF FOUND THEN
+      RAISE EXCEPTION 'view % belongs to %, which % can''t act for', dependent, view_owner, current_user
+        USING HINT = 'Change the view''s owner, or run this migration as a role that can act for it.';
+    END IF;
+
     -- Capture SELECT before revoking it, including access via PUBLIC and
     -- access limited to specific columns.
     SELECT array_agg(format('GRANT SELECT%s ON %s TO %I', columns, dependent, reader))

@@ -131,7 +131,30 @@ where schemaname = 'public' and tablename = 'processed_bills';
 
 Check whether existing restrictive `SELECT` or `ALL` policies will filter the
 bill feed for `anon` or `authenticated`. Verify that the writers use the
-Supabase service key before applying 016. The migration preserves existing
+Supabase service key before applying 016. If they don't, they lose their writes
+as soon as it runs.
+
+Also list the views built on the table, directly or through other views, and
+their owners:
+
+```sql
+with recursive dependents(oid) as (
+  select 'public.processed_bills'::regclass::oid
+  union
+  select v.oid
+  from dependents as p
+  join pg_depend as d on d.refclassid = 'pg_class'::regclass and d.refobjid = p.oid
+  join pg_rewrite as r on d.classid = 'pg_rewrite'::regclass and r.oid = d.objid
+  join pg_class as v on v.oid = r.ev_class and v.relkind = 'v'
+)
+select v.oid::regclass as view, pg_get_userbyid(v.relowner) as owner,
+  pg_has_role(current_user, v.relowner, 'USAGE') as can_change
+from dependents join pg_class as v using (oid)
+where v.relkind = 'v';
+```
+
+016 stops without changing anything if `can_change` is false for any view, since
+it couldn't take away that view's write grants. The migration preserves existing
 read access to dependent views for `anon`, `authenticated` and `service_role`,
 including column-level access. Run it again after creating or recreating a
 dependent view to remove write privileges supplied by default grants.
