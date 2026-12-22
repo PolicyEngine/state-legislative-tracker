@@ -118,7 +118,61 @@ scripts/sql/001_create_tables.sql
 scripts/sql/002_add_provisions.sql
 scripts/sql/003_add_dataset_hashes.sql
 scripts/sql/005_add_reform_type.sql
+scripts/sql/023_processed_bills_rls.sql
 ```
+
+023 turns on row level security for `processed_bills`, which brings any policy already on the table into force. List those policies before running it:
+
+```sql
+select policyname, permissive, roles, cmd, qual, with_check
+from pg_policies
+where schemaname = 'public' and tablename = 'processed_bills';
+```
+
+Check whether existing restrictive `SELECT` or `ALL` policies will filter the
+bill feed for `anon` or `authenticated`. Verify that the writers use the
+Supabase service key before applying 023. If they don't, they lose their writes
+as soon as it runs.
+
+Also list the views built on the table, directly or through other views, and
+their owners:
+
+```sql
+with recursive dependents(oid) as (
+  select 'public.processed_bills'::regclass::oid
+  union
+  select v.oid
+  from dependents as p
+  join pg_depend as d on d.refclassid = 'pg_class'::regclass and d.refobjid = p.oid
+  join pg_rewrite as r on d.classid = 'pg_rewrite'::regclass and r.oid = d.objid
+  join pg_class as v on v.oid = r.ev_class and v.relkind = 'v'
+)
+select v.oid::regclass as view, pg_get_userbyid(v.relowner) as owner,
+  pg_has_role(current_user, v.relowner, 'USAGE') as can_change
+from dependents join pg_class as v using (oid)
+where v.relkind = 'v';
+```
+
+Run that query as the role that will run 023. If `can_change` is false for any
+view, even a read-only one, 023 stops without changing anything. It also stops
+without changing anything if `anon` or `authenticated` could still write the
+table, its ID sequence or a view afterwards, because a role other than the owner
+granted the access or they inherit it from another role. Remove that grant, as
+the role that made it, or that membership. If either role has passed on a grant
+of its own, 023 stops with `dependent privileges exist`.
+
+023 doesn't look inside functions, or at rules on other tables. Before running
+it, check that no `SECURITY DEFINER` function, trigger or rule that `anon` or
+`authenticated` can use writes `processed_bills`.
+
+The migration gives `anon` and `authenticated` `SELECT` on every column of
+`processed_bills`, even if they could read only some before. It revokes no
+`SELECT` privilege on the table or its views, so views keep working for everyone
+who can read them, unless an existing policy filters the rows their owners see.
+Check the app's own reads after running it.
+
+Run 023 again after creating or recreating a dependent view, to remove write
+privileges supplied by default grants.
 
 ## Deployment
 
