@@ -77,6 +77,18 @@ def is_site_file(path, dist_path):
     return resolved.startswith(site + os.sep) and os.path.isfile(path)
 
 
+def supabase_key_headers(key):
+    """The headers that carry a Supabase key.
+
+    Supabase takes a new key (``sb_secret_...``) in ``apikey`` only. An old key
+    is a JWT and also goes in ``Authorization``.
+    """
+    headers = {"apikey": key}
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
 @app.function(
     image=image,
     secrets=[modal.Secret.from_name(RUNTIME_SECRET_NAME)],
@@ -140,8 +152,7 @@ def web():
         response = await http_client.post(
             f"{supabase_url}/rest/v1/bill_analysis_requests",
             headers={
-                "apikey": supabase_key,
-                "Authorization": f"Bearer {supabase_key}",
+                **supabase_key_headers(supabase_key),
                 "Content-Type": "application/json",
                 "Prefer": "return=representation",
             },

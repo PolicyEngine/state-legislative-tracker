@@ -9,18 +9,22 @@ import pytest
 MODAL_APP = Path(__file__).resolve().parents[1] / "modal_app.py"
 
 
-@pytest.fixture(scope="module")
-def is_site_file():
-    """modal_app's helper, without importing modal, which the tests don't install."""
+def _helper(name):
+    """A function of modal_app, without importing modal, which the tests don't install."""
     tree = ast.parse(MODAL_APP.read_text())
     helper = next(
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "is_site_file"
+        if isinstance(node, ast.FunctionDef) and node.name == name
     )
     namespace = {}
     exec(compile(ast.Module([helper], []), str(MODAL_APP), "exec"), namespace)
-    return namespace["is_site_file"]
+    return namespace[name]
+
+
+@pytest.fixture(scope="module")
+def is_site_file():
+    return _helper("is_site_file")
 
 
 @pytest.fixture
@@ -70,3 +74,14 @@ def test_the_page_route_checks_every_file_it_serves_by_path():
     route = source[source.index("async def serve_spa") :]
     assert "os.path.isfile" not in route
     assert route.count("is_site_file(") == 2
+
+
+@pytest.mark.parametrize(
+    ("key", "headers"),
+    [
+        ("sb_secret_x", {"apikey": "sb_secret_x"}),
+        ("old.jwt.key", {"apikey": "old.jwt.key", "Authorization": "Bearer old.jwt.key"}),
+    ],
+)
+def test_only_an_old_supabase_key_goes_in_authorization(key, headers):
+    assert _helper("supabase_key_headers")(key) == headers
