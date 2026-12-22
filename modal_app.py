@@ -65,6 +65,18 @@ image = (
 )
 
 
+def is_site_file(path, dist_path):
+    """Whether ``path`` is a file inside the built site, once ``..`` and links resolve."""
+    import os
+
+    try:
+        site = os.path.realpath(dist_path)
+        resolved = os.path.realpath(path)
+    except ValueError:  # a null byte
+        return False
+    return resolved.startswith(site + os.sep) and os.path.isfile(resolved)
+
+
 @app.function(
     image=image,
     secrets=[modal.Secret.from_name(RUNTIME_SECRET_NAME)],
@@ -229,8 +241,8 @@ def web():
         """Serve the SPA with proper 404s for invalid routes."""
         file_path = f"{dist_path}/{full_path}"
 
-        # If it's a file that exists, serve it
-        if os.path.isfile(file_path):
+        # If it's a file of the site that exists, serve it
+        if is_site_file(file_path, dist_path):
             return FileResponse(file_path)
 
         # Check for pre-rendered directory page (e.g. /GA or /GA/ga-sb168).
@@ -245,7 +257,7 @@ def web():
             norm_parts[0] = norm_parts[0].upper()
             prerender_candidates.append(f"{dist_path}/{'/'.join(norm_parts)}/index.html")
         for candidate in prerender_candidates:
-            if os.path.isfile(candidate):
+            if is_site_file(candidate, dist_path):
                 return FileResponse(candidate)
 
         # Root path — serve homepage
