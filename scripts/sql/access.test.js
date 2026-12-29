@@ -3,33 +3,29 @@
 //
 //   TRACKER_TEST_POSTGRES_URL=postgresql://postgres@localhost/postgres bun run test
 //
-// Invariants, for each of the anon and authenticated roles:
+// 023 starts from a table with row level security off and no policies, or from
+// the state it leaves. Any other starting state stops it. When it finishes, for
+// each of the anon and authenticated roles:
 // - it reads every processed_bills and pending_analysis row and column that
 //   the table owner reads, whatever bills the writers store;
-// - it holds SELECT on processed_bills and no other privilege on the table or
-//   any of its columns, and none on the sequences the table owns, so it can't
+// - it holds SELECT on processed_bills and nothing else on the table or its
+//   columns, and at most SELECT on the sequences the table owns, so it can't
 //   insert, update, delete or truncate;
 // - it keeps its existing SELECT access to views built on processed_bills,
 //   directly or through other views, and can't write the table through them;
 // - a stray insert, update or delete grant still changes no rows, and an
-//   insert still fails. RLS doesn't cover TRUNCATE, so the revoke is its only
-//   guard. The INSERT, UPDATE and DELETE restrictions also apply when an open
-//   policy exists;
-// - with an open policy, or an open policy and a PUBLIC grant of everything,
-//   already on the table, the migration still closes writes and leaves the
-//   privileges above.
-// - a role that isn't a superuser, as Supabase's postgres role isn't, gets the
-//   same result when it owns the table and its views, or inherits the role
-//   that owns them. If one of the views belongs to a role it can't act for,
-//   the migration stops;
-// - if either role could still write the table, its sequences or its views
-//   through a grant that a role other than the owner made, the migration stops;
-// - when it stops, it changes nothing.
-// PUBLIC ends with no privilege but SELECT on the table, its columns and its
-// views, and none on its sequences. The migration revokes no SELECT, because a
-// view's owner may read the table through PUBLIC. The service role keeps every
-// read and write the monitors and triage use. Each statement runs with the role claim PostgREST sets, so a
-// policy that reads auth.role() sees what it would see on a real request.
+//   insert still fails, even beside a permissive policy added later. RLS
+//   doesn't cover TRUNCATE, so the revoke is its only guard.
+// PUBLIC ends with no privilege but SELECT on any of them. The migration
+// revokes no SELECT, because a view's owner may read through PUBLIC. The
+// service role keeps every read and write the monitors and triage use.
+// A role that isn't a superuser, as Supabase's postgres role isn't, gets the
+// same result when it owns the table and its views, or inherits the role that
+// owns them. The migration stops, and changes nothing, if a view belongs to a
+// role it can't act for, or if either role still holds a privilege it revokes,
+// because another role granted it.
+// Each statement runs with the role claim PostgREST sets, so a policy that
+// reads auth.role() sees what it would see on a real request.
 
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -179,6 +175,34 @@ from processed_bills pb
 where not exists (select 1 from research r where r.legiscan_bill_id = pb.bill_id)
   and pb.skipped_reason is null
 order by pb.confidence_score desc, pb.state, pb.bill_number`;
+// The policies 023 creates, by name.
+const POLICIES = [
+  "Deny public delete on processed_bills",
+  "Deny public insert on processed_bills",
+  "Deny public update on processed_bills",
+  "Public read processed_bills",
+  "Service write processed_bills",
+];
+// Takes the table back to row level security off and no policies, which is how
+// 023 first finds it. beforeAll has already run 023.
+const UNPROTECT = `
+  alter table processed_bills disable row level security;
+  ${POLICIES.map((policy) => `drop policy "${policy}" on processed_bills;`).join("\n  ")}`;
+// Everything 023 can change on the table, its columns, its sequence and
+// pending_analysis, with whole policy definitions.
+const STATE = `
+select jsonb_build_object(
+  'relations', (select jsonb_agg(jsonb_build_array(oid::regclass::text, relrowsecurity, relforcerowsecurity, relacl::text)
+                                 order by oid)
+    from pg_class
+    where oid in ('processed_bills'::regclass, 'pending_analysis'::regclass,
+                  pg_get_serial_sequence('processed_bills', 'id')::regclass)),
+  'columns', (select jsonb_agg(jsonb_build_array(attrelid::regclass::text, attname, attacl::text)
+                               order by attrelid, attnum)
+    from pg_attribute
+    where attrelid in ('processed_bills'::regclass, 'pending_analysis'::regclass) and attacl is not null),
+  'policies', (select jsonb_agg(to_jsonb(p) order by policyname) from pg_policies as p
+    where tablename = 'processed_bills'))`;
 // Hands the table, its sequence and its view to tracker_owner. The view also
 // reads research, with its owner's privileges.
 const GIVE_TO_OWNER = `
@@ -242,12 +266,12 @@ with recursive
     from views as v, roles, column_privileges)
 select jsonb_agg(to_jsonb(checks) order by kind, object, role, privilege) from checks`;
 const TABLE_PRIVILEGES = ["DELETE", "INSERT", "REFERENCES", "SELECT", "TRIGGER", "TRUNCATE", "UPDATE"];
-// anon and authenticated hold SELECT on the table, its columns and its views,
-// and nothing else. PUBLIC may hold SELECT there too, and nothing else.
-const isRead = ({ kind, privilege }) => privilege === "SELECT" && kind !== "sequence";
+// anon and authenticated hold SELECT on the table, its columns and its views.
+// Any role may hold SELECT, on the sequences too, and nobody holds anything else.
+const MUST_READ = ["table", "table columns", "view", "view columns"];
 const violations = (checks) =>
-  checks.filter((check) =>
-    isRead(check) ? !check.held && check.role !== "public" && check.kind !== "column grant" : check.held,
+  checks.filter(({ kind, role, privilege, held }) =>
+    privilege === "SELECT" ? !held && role !== "public" && MUST_READ.includes(kind) : held,
   );
 
 // Bills with ids below 10,000,000, where LegiScan's sit, in
@@ -431,7 +455,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       expect(() => asRole(role, writes[command])).toThrow(/42501: permission denied for table processed_bills/);
     });
 
-    it("holds SELECT on processed_bills and nothing else on it, its columns or the sequences it owns", () => {
+    it("holds nothing but SELECT on processed_bills, its columns and the sequences it owns", () => {
       const checks = report().filter((check) => check.role === role && !check.kind.startsWith("view"));
       const checked = (kind) => checks.filter((check) => check.kind === kind);
       expect(checked("table").map((check) => check.privilege)).toEqual(expect.arrayContaining(tablePrivileges));
@@ -472,9 +496,9 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
 
     it.each([
       ["no other policy", ""],
-      ["an existing permissive policy", 'create policy "Open" on processed_bills for all using (true)'],
+      ["a permissive policy added later", 'create policy "Open" on processed_bills for all using (true);'],
     ])("changes nothing with a stray write grant and %s", (_, policy) => {
-      const grant = `${policy}; ${migrationSql} grant insert, update, delete on processed_bills to ${role}`;
+      const grant = `${migrationSql} ${policy} grant insert, update, delete on processed_bills to ${role}`;
       expect(asRole(role, changed(writes.update), grant)).toBe("0");
       expect(asRole(role, changed(writes.delete), grant)).toBe("0");
       // A LegiScan id, an OpenStates id and a congress.gov id.
@@ -483,26 +507,88 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       }
     });
 
-    it.each([
-      ["an open policy", () => ""],
-      [
-        "an open policy and PUBLIC grants of everything",
-        () => `
-          grant all on processed_bills to public;
-          grant insert (id, bill_id), update (title), references (bill_id) on processed_bills to public, ${role};
-          grant all on sequence ${sequence} to public;
-          grant all on pending_analysis to public;`,
-      ],
-    ])("refuses writes and keeps those privileges even if the table already holds %s", (_, grants) => {
-      const setup = `${grants()}
-        create policy "Open" on processed_bills for all using (true) with check (true);
-        ${migrationSql}`;
+    it("refuses writes even if PUBLIC held everything", () => {
+      const setup = `${UNPROTECT}
+        grant all on processed_bills to public;
+        grant insert (id, bill_id), update (title), references (bill_id) on processed_bills to public, ${role};
+        grant all on sequence ${sequence} to public;
+        grant all on pending_analysis to public;`;
+      expect(asRole(role, changed(writes.update), setup)).toBe(String(SEED_ROWS));
+      const migrated = `${setup}\n${migrationSql}`;
       for (const [command, write] of Object.entries(writes)) {
-        expect(() => asRole(role, write, setup), command).toThrow(/42501: permission denied for table processed_bills/);
+        expect(() => asRole(role, write, migrated), command).toThrow(
+          /42501: permission denied for table processed_bills/,
+        );
       }
-      const checks = report(setup).filter((check) => check.role === role || check.role === "public");
+      const checks = report(migrated).filter((check) => check.role === role || check.role === "public");
       expect(violations(checks)).toEqual([]);
     });
+  });
+
+  // Turning row level security on would bring these policies into force, and
+  // the public read policy could widen what they allow.
+  it.each([
+    ["row level security on and no policies", `${UNPROTECT} alter table processed_bills enable row level security;`],
+    [
+      "row level security on and a narrower read policy",
+      `${UNPROTECT} alter table processed_bills enable row level security;
+       create policy "US" on processed_bills for select using (state = 'US');`,
+    ],
+    [
+      "a restrictive read policy waiting for row level security",
+      `${UNPROTECT} create policy "US" on processed_bills as restrictive for select using (state = 'US');`,
+    ],
+    [
+      "an open policy waiting for row level security",
+      `${UNPROTECT} create policy "Open" on processed_bills for all using (true) with check (true);`,
+    ],
+    ["its own policies with row level security off", "alter table processed_bills disable row level security;"],
+    ["its own policies with row level security forced", "alter table processed_bills force row level security;"],
+    ["one of its own policies missing", 'drop policy "Service write processed_bills" on processed_bills;'],
+    ["another policy beside its own", 'create policy "Open" on processed_bills for all using (true);'],
+    ["its own read policy with a narrower filter",
+      `alter policy "Public read processed_bills" on processed_bills using (state = 'US');`],
+    ["its own read policy for other roles", 'alter policy "Public read processed_bills" on processed_bills to anon;'],
+    ["its own write policy with a check added",
+      'alter policy "Service write processed_bills" on processed_bills with check (false);'],
+    [
+      "its own read policy as a restrictive one",
+      `drop policy "Public read processed_bills" on processed_bills;
+       create policy "Public read processed_bills" on processed_bills as restrictive for select using (true);`,
+    ],
+    [
+      "its own read policy for every command",
+      `drop policy "Public read processed_bills" on processed_bills;
+       create policy "Public read processed_bills" on processed_bills for all using (true);`,
+    ],
+  ])("stops if it finds %s", (_, setup) => {
+    asOwner("select 1", setup);
+    expect(() => asOwner("select 1", `${setup}\n${migrationSql}`)).toThrow(
+      /ERROR:\s+P0001: processed_bills has row level security (on|off|forced) and policies this migration did not expect/,
+    );
+  });
+
+  it("finishes on a table whose write grants are already gone, and can then run again", () => {
+    const setup = `${GIVE_TO_OWNER}\n${UNPROTECT}
+      revoke insert, update, delete, truncate on processed_bills, pending_analysis from public, anon, authenticated;`;
+    const run = `set local role tracker_owner;\n${migrationSql}\nreset role;`;
+    const summary = `
+      select c.relrowsecurity, has_table_privilege('anon', c.oid, 'SELECT'),
+        has_table_privilege('anon', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE'),
+        has_table_privilege('authenticated', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE'),
+        (select count(*) from pg_policy as p where p.polrelid = c.oid)
+      from pg_class as c where c.oid = 'public.processed_bills'::regclass`;
+    expect(asOwner(summary, setup)).toBe("f|t|f|f|0");
+    const once = `${setup}\n${run}`;
+    const twice = `${once}\n${run}`;
+    for (const migrated of [once, twice]) {
+      expect(asOwner(summary, migrated)).toBe("t|t|f|f|5");
+      expect(violations(report(migrated))).toEqual([]);
+      for (const role of READ_ROLES) expect(asRole(role, READS, migrated)).toBe(ownerReads());
+      expect(asRole("service_role", UPSERT, migrated)).toBe("upserted");
+      expect(asRole("service_role", changed("insert into processed_bills (bill_id) values (100)"), migrated)).toBe("1");
+    }
+    expect(asOwner(STATE, twice)).toBe(asOwner(STATE, once));
   });
 
   it("preserves view reads without opening private views or columns", () => {
@@ -515,12 +601,13 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       revoke all on internal_bills from anon, authenticated, service_role;`;
     const privileges = `
       select role, has_table_privilege(role, 'internal_bills', 'SELECT'),
+        has_any_column_privilege(role, 'internal_bills', 'SELECT'),
         has_table_privilege(role, 'limited_bills', 'SELECT'),
         has_column_privilege(role, 'limited_bills', 'bill_id', 'SELECT'),
         has_column_privilege(role, 'limited_bills', 'title', 'SELECT')
       from (values ('anon'::name), ('authenticated'), ('public'), ('service_role')) as roles(role)
       order by role`;
-    const reads = ["anon|f|f|t|f", "authenticated|f|t|t|t", "public|f|f|t|f", "service_role|f|f|t|f"];
+    const reads = ["anon|f|f|f|t|f", "authenticated|f|f|t|t|t", "public|f|f|f|t|f", "service_role|f|f|f|t|f"];
     expect(asOwner(privileges, setup).split("\n")).toEqual(reads);
     expect(asOwner(privileges, `${setup}\n${migrationSql}`).split("\n")).toEqual(reads);
   });
@@ -531,7 +618,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     it("closes writes and keeps every read", () => {
       // Open the table and its view again, so the run has something to close.
       const setup = `${GIVE_TO_OWNER}
-        alter table processed_bills disable row level security;
+        ${UNPROTECT}
         grant all on processed_bills, pending_analysis to public, anon, authenticated;
         grant all on sequence ${sequence} to public, anon, authenticated;`;
       const rowSecurity = "select relrowsecurity from pg_class where oid = 'processed_bills'::regclass";
@@ -558,7 +645,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
          create view other_bills as select * from own_bills;`,
       ],
     ])("stops at another role's view %s", (_, views) => {
-      const setup = `${GIVE_TO_OWNER}\n${views}\ngrant select on other_bills to tracker_owner;`;
+      const setup = `${GIVE_TO_OWNER}\n${UNPROTECT}\n${views}\ngrant select on other_bills to tracker_owner;`;
       expect(asRole("anon", changed("update other_bills set title = 'changed'"), setup)).toBe(String(SEED_ROWS));
       expect(() => asOwner("select 1", `${setup}\n${migrateAsOwner}`)).toThrow(
         /ERROR:\s+P0001: view other_bills belongs to \S+, which tracker_owner can't act for/,
@@ -567,12 +654,12 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
 
     it("closes the view of a role whose privileges it inherits", () => {
       const setup = `${GIVE_TO_OWNER}
+        ${UNPROTECT}
         create role view_owner nologin;
         grant view_owner to tracker_owner;
         create view team_bills as select * from processed_bills;
         alter view team_bills owner to view_owner;
-        grant select, update on processed_bills to view_owner;
-        create policy "Team" on processed_bills for all to view_owner using (true);`;
+        grant select, update on processed_bills to view_owner;`;
       const update = changed("update team_bills set title = 'changed'");
       expect(asRole("anon", update, setup)).toBe(String(SEED_ROWS));
       const migrated = `${setup}\n${migrateAsOwner}`;
@@ -595,9 +682,9 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       ],
     ])("keeps a view working when its owner reads %s only through PUBLIC", (_, grant, source) => {
       const setup = `${GIVE_TO_OWNER}
+        ${UNPROTECT}
         create role view_owner nologin;
         grant view_owner to tracker_owner;
-        alter table processed_bills disable row level security;
         ${grant}
         create view team_bills as select bill_id, title from ${source};
         alter view team_bills owner to view_owner;`;
@@ -612,6 +699,28 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     });
   });
 
+  it("keeps a view working when its owner reads the table and its sequence only through PUBLIC", () => {
+    const setup = `${GIVE_TO_OWNER}
+      ${UNPROTECT}
+      create role view_owner nologin;
+      grant view_owner to tracker_owner;
+      grant select on processed_bills to public;
+      grant all on sequence ${sequence} to public;
+      create view numbered_bills as
+        select b.bill_id, s.last_value from processed_bills as b cross join ${sequence} as s;
+      alter view numbered_bills owner to view_owner;`;
+    const rows = "select * from numbered_bills order by bill_id";
+    const migrated = `${setup}\nset local role tracker_owner;\n${migrationSql}\nreset role;`;
+    for (const role of READ_ROLES) {
+      const before = asRole(role, rows, setup);
+      expect(before.split("\n")).toHaveLength(SEED_ROWS);
+      expect(asRole(role, rows, migrated)).toBe(before);
+      expect(() => asRole(role, `select nextval('${sequence}')`, migrated)).toThrow(/42501: permission denied/);
+      expect(() => asRole(role, `select setval('${sequence}', 1)`, migrated)).toThrow(/42501: permission denied/);
+    }
+    expect(violations(report(migrated))).toEqual([]);
+  });
+
   // REVOKE leaves these grants in place without a warning.
   it.each(
     READ_ROLES.flatMap((role) => [
@@ -620,6 +729,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       [role, "pending_analysis through PUBLIC", "delete", "pending_analysis", "public"],
       [role, "processed_bills", "truncate", "processed_bills", role],
       [role, "one column of processed_bills", "insert (bill_id)", "processed_bills", role],
+      [role, "one column of processed_bills by reference", "references (bill_id)", "processed_bills", role],
       [role, "the table's sequence", "usage", null, role],
     ]),
   )("stops if %s can still write %s, as a role other than the owner granted it", (role, _, privilege, relation, grantee) => {
@@ -633,6 +743,22 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     expect(() => asOwner("select 1", `${setup}\n${migrationSql}`)).toThrow(
       new RegExp(`ERROR:\\s+P0001: write access remains: .*${role} on ${relation ?? sequence}\\b`),
     );
+  });
+
+  it("stops at every privilege but SELECT that another role granted on the table or its view", () => {
+    for (const object of ["processed_bills", "pending_analysis"]) {
+      for (const privilege of tablePrivileges.filter((privilege) => privilege !== "SELECT")) {
+        const setup = `
+          create role grantor nologin;
+          grant ${privilege} on ${object} to grantor with grant option;
+          set local role grantor;
+          grant ${privilege} on ${object} to anon;
+          reset role;`;
+        expect(() => asOwner("select 1", `${setup}\n${migrationSql}`), `${privilege} on ${object}`).toThrow(
+          new RegExp(`P0001: write access remains: anon on ${object}\\b`),
+        );
+      }
+    }
   });
 
   it("closes a view whose schema and name need quoting, and keeps its reads", () => {
@@ -650,11 +776,10 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
   });
 
   it("closes another role's view when a superuser runs it", () => {
-    const setup = `
+    const setup = `${UNPROTECT}
       create view team_bills as select * from processed_bills;
       alter view team_bills owner to tracker_owner;
-      grant select, update on processed_bills to tracker_owner;
-      create policy "Team" on processed_bills for all to tracker_owner using (true);`;
+      grant select, update on processed_bills to tracker_owner;`;
     const update = changed("update team_bills set title = 'changed'");
     expect(asRole("anon", update, setup)).toBe(String(SEED_ROWS));
     const migrated = `${setup}\n${migrationSql}`;
@@ -662,7 +787,7 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     expect(violations(report(migrated))).toEqual([]);
   });
 
-  it("leaves PUBLIC nothing but reads on processed_bills, its columns, its sequences or its views", () => {
+  it("leaves PUBLIC its reads and nothing else on processed_bills, its columns, its sequences or its views", () => {
     const grants = `
       grant all on processed_bills to public;
       grant insert (id, bill_id), update (title), references (bill_id) on processed_bills to public;
@@ -673,6 +798,11 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       const checks = report(setup).filter((check) => check.role === "public");
       expect(checks.map((check) => check.object)).toEqual(expect.arrayContaining([sequence, "pending_analysis"]));
       expect(violations(checks)).toEqual([]);
+      if (setup === grants) {
+        const reads = checks.filter((check) => check.privilege === "SELECT" && check.kind !== "column grant");
+        expect(reads.length).toBeGreaterThan(0);
+        expect(reads.filter((check) => !check.held)).toEqual([]);
+      }
     }
   });
 
@@ -709,22 +839,23 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       ),
     ).toBe("0");
     expect(
-      psql(url, "select policyname from pg_policies where tablename = 'processed_bills' order by 1").split("\n"),
+      psql(
+        url,
+        "select concat_ws(': ', policyname, permissive, roles::text, cmd, coalesce(qual, '-'), coalesce(with_check, '-')) " +
+          "from pg_policies where tablename = 'processed_bills' order by policyname",
+      ).split("\n"),
     ).toEqual([
-      "Deny public delete on processed_bills",
-      "Deny public insert on processed_bills",
-      "Deny public update on processed_bills",
-      "Public read processed_bills",
-      "Service write processed_bills",
+      "Deny public delete on processed_bills: RESTRICTIVE: {anon,authenticated}: DELETE: false: -",
+      "Deny public insert on processed_bills: RESTRICTIVE: {anon,authenticated}: INSERT: -: false",
+      "Deny public update on processed_bills: RESTRICTIVE: {anon,authenticated}: UPDATE: false: -",
+      "Public read processed_bills: PERMISSIVE: {public}: SELECT: true: -",
+      "Service write processed_bills: PERMISSIVE: {service_role}: ALL: true: -",
     ]);
   });
 
   // Each statement commits here, as in the SQL editor. The final check stops the
   // run, so the changes before it have to be undone.
   it("changes nothing when it stops", () => {
-    const state = `
-      select relrowsecurity, relacl from pg_class where oid = 'processed_bills'::regclass;
-      select policyname from pg_policies where tablename = 'processed_bills' order by 1`;
     const role = `inherited_${name}`;
     try {
       psql(
@@ -733,13 +864,14 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
          grant update on pending_analysis to ${role};
          alter role anon inherit;
          grant ${role} to anon;
-         alter table processed_bills disable row level security;
-         drop policy "Deny public update on processed_bills" on processed_bills;
-         grant all on processed_bills to anon;`,
+         ${UNPROTECT}
+         grant all on processed_bills, pending_analysis to anon;
+         grant update (title) on processed_bills to anon;
+         grant all on sequence ${sequence} to anon;`,
       );
-      const before = psql(url, state);
+      const before = psql(url, STATE);
       expect(() => psql(url, migrationSql)).toThrow(/P0001: write access remains: anon on pending_analysis/);
-      expect(psql(url, state)).toBe(before);
+      expect(psql(url, STATE)).toBe(before);
     } finally {
       psql(url, `alter role anon noinherit; drop owned by ${role}; drop role ${role};\n${migrationSql}`);
     }

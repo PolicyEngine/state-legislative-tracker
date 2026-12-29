@@ -1,7 +1,12 @@
 -- ============================================================================
 -- Row level security on processed_bills
 -- The app reads this table with the anon key. The monitors and triage write
--- with the service key, which bypasses RLS. Safe to run more than once.
+-- with the service key, which bypasses RLS.
+--
+-- It starts only from a table with RLS off and no policies, or from the state
+-- it leaves behind, so running it again is safe. Anything else stops it: turning
+-- RLS on would bring other policies into force, and the public read policy
+-- could show a role more rows than it saw before.
 -- ============================================================================
 -- Apply the policy and grant changes as one statement, even in autocommit.
 DO $migration$
@@ -14,30 +19,62 @@ DECLARE
   writes text := 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'
     || CASE WHEN current_setting('server_version_num')::int >= 170000 THEN ', MAINTAIN' ELSE '' END;
   still_open text;
+  row_security text;
+  policies text;
+  own_policies CONSTANT text := concat_ws(E'\n',
+    'Deny public delete on processed_bills: restrictive d to anon, authenticated using (false) check (none)',
+    'Deny public insert on processed_bills: restrictive a to anon, authenticated using (none) check (false)',
+    'Deny public update on processed_bills: restrictive w to anon, authenticated using (false) check (none)',
+    'Public read processed_bills: permissive r to public using (true) check (none)',
+    'Service write processed_bills: permissive * to service_role using (true) check (none)');
 BEGIN
-  ALTER TABLE public.processed_bills ENABLE ROW LEVEL SECURITY;
+  -- No other session can change the table's policies between this check and
+  -- the end of the block.
+  LOCK TABLE public.processed_bills IN ACCESS EXCLUSIVE MODE;
 
-  DROP POLICY IF EXISTS "Public read processed_bills" ON public.processed_bills;
-  CREATE POLICY "Public read processed_bills" ON public.processed_bills
-    FOR SELECT USING (true);
+  SELECT CASE WHEN relforcerowsecurity THEN 'forced' WHEN relrowsecurity THEN 'on' ELSE 'off' END
+    INTO row_security
+  FROM pg_class WHERE oid = 'public.processed_bills'::regclass;
 
-  DROP POLICY IF EXISTS "Service write processed_bills" ON public.processed_bills;
-  CREATE POLICY "Service write processed_bills" ON public.processed_bills
-    FOR ALL TO service_role USING (true);
+  -- Compare whole definitions, since a policy can share a name with one of
+  -- these and do something else.
+  SELECT coalesce(string_agg(format('%s: %s %s to %s using (%s) check (%s)',
+      p.polname,
+      CASE WHEN p.polpermissive THEN 'permissive' ELSE 'restrictive' END,
+      p.polcmd,
+      (SELECT string_agg(CASE WHEN r = 0 THEN 'public' ELSE pg_get_userbyid(r)::text END, ', '
+                         ORDER BY pg_get_userbyid(r)::text COLLATE "C")
+       FROM unnest(p.polroles) AS r),
+      coalesce(pg_get_expr(p.polqual, p.polrelid), 'none'),
+      coalesce(pg_get_expr(p.polwithcheck, p.polrelid), 'none')),
+    E'\n' ORDER BY p.polname COLLATE "C"), '')
+    INTO policies
+  FROM pg_policy AS p WHERE p.polrelid = 'public.processed_bills'::regclass;
 
-  -- Keep other policies in place. These restrictions still deny writes to
-  -- the API's reader roles if a permissive policy and a write grant coexist.
-  DROP POLICY IF EXISTS "Deny public insert on processed_bills" ON public.processed_bills;
-  CREATE POLICY "Deny public insert on processed_bills" ON public.processed_bills
-    AS RESTRICTIVE FOR INSERT TO anon, authenticated WITH CHECK (false);
+  IF row_security = 'off' AND policies = '' THEN
+    ALTER TABLE public.processed_bills ENABLE ROW LEVEL SECURITY;
 
-  DROP POLICY IF EXISTS "Deny public update on processed_bills" ON public.processed_bills;
-  CREATE POLICY "Deny public update on processed_bills" ON public.processed_bills
-    AS RESTRICTIVE FOR UPDATE TO anon, authenticated USING (false);
+    CREATE POLICY "Public read processed_bills" ON public.processed_bills
+      FOR SELECT USING (true);
 
-  DROP POLICY IF EXISTS "Deny public delete on processed_bills" ON public.processed_bills;
-  CREATE POLICY "Deny public delete on processed_bills" ON public.processed_bills
-    AS RESTRICTIVE FOR DELETE TO anon, authenticated USING (false);
+    CREATE POLICY "Service write processed_bills" ON public.processed_bills
+      FOR ALL TO service_role USING (true);
+
+    -- These still deny writes to the API's reader roles if someone later adds
+    -- both a permissive policy and a write grant.
+    CREATE POLICY "Deny public insert on processed_bills" ON public.processed_bills
+      AS RESTRICTIVE FOR INSERT TO anon, authenticated WITH CHECK (false);
+
+    CREATE POLICY "Deny public update on processed_bills" ON public.processed_bills
+      AS RESTRICTIVE FOR UPDATE TO anon, authenticated USING (false);
+
+    CREATE POLICY "Deny public delete on processed_bills" ON public.processed_bills
+      AS RESTRICTIVE FOR DELETE TO anon, authenticated USING (false);
+  ELSIF row_security <> 'on' OR policies <> own_policies THEN
+    RAISE EXCEPTION 'processed_bills has row level security % and policies this migration did not expect: %',
+        row_security, coalesce(nullif(policies, ''), 'none')
+      USING HINT = 'It starts from row level security off and no policies, or from exactly the policies it creates. Work out who relies on what is there before changing it.';
+  END IF;
 
   -- RLS doesn't cover TRUNCATE. Revoking a table privilege also revokes it on
   -- each column. Leave SELECT alone: a view's owner may read through PUBLIC.
@@ -45,7 +82,8 @@ BEGIN
   GRANT SELECT ON public.processed_bills TO anon, authenticated;
   GRANT SELECT, INSERT, UPDATE, DELETE ON public.processed_bills TO service_role;
 
-  -- A sequence the table doesn't own may number another table's rows.
+  -- A sequence the table doesn't own may number another table's rows. Leave
+  -- SELECT alone here too: it can't move the sequence, and a view may read it.
   FOR seq IN
     SELECT d.objid::regclass
     FROM pg_depend AS d
@@ -55,7 +93,7 @@ BEGIN
       AND d.refobjid = 'public.processed_bills'::regclass
       AND d.deptype IN ('a', 'i')
   LOOP
-    EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC, anon, authenticated', seq);
+    EXECUTE format('REVOKE USAGE, UPDATE ON SEQUENCE %s FROM PUBLIC, anon, authenticated', seq);
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO service_role', seq);
     relations := relations || seq;
   END LOOP;
@@ -99,15 +137,15 @@ BEGIN
   END LOOP;
 
   -- REVOKE leaves grants that another role made with a grant option. Stop if a
-  -- reader role can still write anything above, by any route.
+  -- reader role still holds any of these privileges, by any route.
   SELECT string_agg(format('%s on %s', reader, c.oid::regclass), ', ' ORDER BY reader, c.oid)
     INTO still_open
   FROM pg_class AS c, (VALUES ('anon'::name), ('authenticated')) AS readers(reader)
   WHERE c.oid = ANY (relations)
     AND CASE c.relkind
       WHEN 'S' THEN has_sequence_privilege(reader, c.oid, 'USAGE, UPDATE')
-      ELSE has_table_privilege(reader, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
-        OR has_any_column_privilege(reader, c.oid, 'INSERT, UPDATE')
+      ELSE has_table_privilege(reader, c.oid, writes)
+        OR has_any_column_privilege(reader, c.oid, 'INSERT, UPDATE, REFERENCES')
     END;
   IF still_open IS NOT NULL THEN
     RAISE EXCEPTION 'write access remains: %', still_open

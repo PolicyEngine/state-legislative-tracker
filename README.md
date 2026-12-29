@@ -121,21 +121,38 @@ scripts/sql/005_add_reform_type.sql
 scripts/sql/023_processed_bills_rls.sql
 ```
 
-023 turns on row level security for `processed_bills`, which brings any policy already on the table into force. List those policies before running it:
+#### Before running 023
+
+`023_processed_bills_rls.sql` turns on row level security for
+`processed_bills` and leaves `anon` and `authenticated` able to read it but not
+change it. Confirm that the writers use the Supabase service key first. If they
+don't, they lose their writes as soon as it runs.
+
+023 runs as one statement. If it stops, it changes nothing. It stops if:
+
+- **row level security or the policies aren't as it expects.** It starts from
+  row level security off and no policies, or from exactly the policies it
+  creates, so it's safe to run again. Turning row level security on brings any
+  waiting policy into force, and its public read policy can show a role more
+  rows than an existing policy allows;
+- **a view on the table belongs to a role that the current role can't act
+  for**, even a read-only view;
+- **`anon` or `authenticated` would still hold a privilege other than `SELECT`**
+  on the table or a view, or could still use the table's ID sequence, because
+  another role granted it or they inherit it. Remove that grant, as the role
+  that made it, or that membership;
+- **either role has passed on a privilege that 023 revokes.** PostgreSQL then
+  reports `dependent privileges exist`.
+
+To see what it will find, run both of these as the role that will run 023:
 
 ```sql
-select policyname, permissive, roles, cmd, qual, with_check
-from pg_policies
-where schemaname = 'public' and tablename = 'processed_bills';
+select c.relrowsecurity, c.relforcerowsecurity, p.policyname, p.permissive,
+  p.roles, p.cmd, p.qual, p.with_check
+from pg_class as c
+left join pg_policies as p on p.schemaname = 'public' and p.tablename = c.relname
+where c.oid = 'public.processed_bills'::regclass;
 ```
-
-Check whether existing restrictive `SELECT` or `ALL` policies will filter the
-bill feed for `anon` or `authenticated`. Verify that the writers use the
-Supabase service key before applying 023. If they don't, they lose their writes
-as soon as it runs.
-
-Also list the views built on the table, directly or through other views, and
-their owners:
 
 ```sql
 with recursive dependents(oid) as (
@@ -153,26 +170,22 @@ from dependents join pg_class as v using (oid)
 where v.relkind = 'v';
 ```
 
-Run that query as the role that will run 023. If `can_change` is false for any
-view, even a read-only one, 023 stops without changing anything. It also stops
-without changing anything if `anon` or `authenticated` could still write the
-table, its ID sequence or a view afterwards, because a role other than the owner
-granted the access or they inherit it from another role. Remove that grant, as
-the role that made it, or that membership. If either role has passed on a grant
-of its own, 023 stops with `dependent privileges exist`.
+023 doesn't check everything:
 
-023 doesn't look inside functions, or at rules on other tables. Before running
-it, check that no `SECURITY DEFINER` function, trigger or rule that `anon` or
-`authenticated` can use writes `processed_bills`.
+- It doesn't look inside functions, or at rules on other tables. Check that no
+  `SECURITY DEFINER` function, trigger or rule that `anon` or `authenticated`
+  can use writes `processed_bills`.
+- A role other than the table's owner or the service key can no longer write
+  the table, even with a grant of its own, unless it bypasses row level
+  security.
+- `anon` and `authenticated` can read every column of `processed_bills`
+  afterwards, even if they could read only some before.
+- It revokes no `SELECT`, so ordinary views keep working. A view defined with
+  `FOR UPDATE` or `FOR SHARE` may stop returning rows.
 
-The migration gives `anon` and `authenticated` `SELECT` on every column of
-`processed_bills`, even if they could read only some before. It revokes no
-`SELECT` privilege on the table or its views, so views keep working for everyone
-who can read them, unless an existing policy filters the rows their owners see.
-Check the app's own reads after running it.
-
-Run 023 again after creating or recreating a dependent view, to remove write
-privileges supplied by default grants.
+Afterwards, check that the site still lists bills and that the next scheduled
+job saves its updates. Run 023 again after creating or recreating a view on the
+table, since a new view starts with the default write grants.
 
 ## Deployment
 
