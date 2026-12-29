@@ -125,22 +125,27 @@ scripts/sql/023_processed_bills_rls.sql
 
 `023_processed_bills_rls.sql` turns on row level security for
 `processed_bills` and leaves `anon` and `authenticated` able to read it but not
-change it. Confirm that the writers use the Supabase service key first. If they
-don't, they lose their writes as soon as it runs.
+change it. First confirm that the `SUPABASE_KEY` secret holds the Supabase
+service role key. If it doesn't, the scripts lose their writes as soon as 023
+runs.
 
 023 runs as one statement. If it stops, it changes nothing. It stops if:
 
 - **row level security or the policies aren't as it expects.** It starts from
-  row level security off and no policies, or from exactly the policies it
-  creates, so it's safe to run again. Turning row level security on brings any
-  waiting policy into force, and its public read policy can show a role more
-  rows than an existing policy allows;
+  row level security off and no policies, or from row level security on and
+  exactly the policies it creates, so it's safe to run again. Row level
+  security must not be forced in either. Turning it on brings any waiting
+  policy into force, and 023's public read policy can show a role more rows
+  than an existing policy allows;
 - **a view on the table belongs to a role that the current role can't act
   for**, even a read-only view;
 - **`anon` or `authenticated` would still hold a privilege other than `SELECT`**
   on the table or a view, or could still use the table's ID sequence, because
   another role granted it or they inherit it. Remove that grant, as the role
   that made it, or that membership;
+- **`PUBLIC`, `anon` or `authenticated` has `USAGE` on the table's ID sequence
+  but not `SELECT`.** `USAGE` also shows the last value, and 023 revokes it.
+  Grant that role `SELECT` on the sequence first;
 - **either role has passed on a privilege that 023 revokes.** PostgreSQL then
   reports `dependent privileges exist`.
 
@@ -180,12 +185,18 @@ where v.relkind = 'v';
   security.
 - `anon` and `authenticated` can read every column of `processed_bills`
   afterwards, even if they could read only some before.
-- It revokes no `SELECT`, so ordinary views keep working. A view defined with
-  `FOR UPDATE` or `FOR SHARE` may stop returning rows.
+- It leaves alone any sequence the table doesn't own.
+- It revokes no `SELECT`, but some reads can still fail or return fewer rows: a
+  view that calls `nextval()` or `currval()` on the table's sequence, a view
+  defined with `FOR UPDATE` or `FOR SHARE`, and any session that sets
+  `row_security` to `off`, as `pg_dump` does, unless its role owns the table or
+  bypasses row level security.
 
 Afterwards, check that the site still lists bills and that the next scheduled
 job saves its updates. Run 023 again after creating or recreating a view on the
-table, since a new view starts with the default write grants.
+table, since a new view starts with the default write grants. If a later
+migration has changed the table's policies, 023 stops, so revoke the new view's
+write grants by hand.
 
 ## Deployment
 

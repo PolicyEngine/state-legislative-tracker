@@ -552,6 +552,15 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
     ["its own write policy with a check added",
       'alter policy "Service write processed_bills" on processed_bills with check (false);'],
     [
+      "one of its own policies for a role named like two",
+      `create role "anon, authenticated" nologin;
+       alter policy "Deny public delete on processed_bills" on processed_bills to "anon, authenticated";`,
+    ],
+    [
+      "row level security off but forced, and no policies",
+      `${UNPROTECT} alter table processed_bills force row level security;`,
+    ],
+    [
       "its own read policy as a restrictive one",
       `drop policy "Public read processed_bills" on processed_bills;
        create policy "Public read processed_bills" on processed_bills as restrictive for select using (true);`,
@@ -719,6 +728,35 @@ describe.skipIf(!ADMIN_URL).each(ID_COLUMNS)("processed_bills access, with %s", 
       expect(() => asRole(role, `select setval('${sequence}', 1)`, migrated)).toThrow(/42501: permission denied/);
     }
     expect(violations(report(migrated))).toEqual([]);
+  });
+
+  it.each(["public", "anon", "authenticated"])("stops if %s can read the table's sequence only through USAGE", (role) => {
+    const setup = `${UNPROTECT}
+      revoke all on sequence ${sequence} from public, anon, authenticated;
+      grant usage on sequence ${sequence} to ${role};`;
+    expect(() => asOwner("select 1", `${setup}\n${migrationSql}`)).toThrow(
+      new RegExp(`ERROR:\\s+P0001: revoking USAGE on ${sequence} would stop a role reading it`),
+    );
+    asOwner("select 1", `${setup}\ngrant select on sequence ${sequence} to ${role};\n${migrationSql}`);
+  });
+
+  it("stops if another role can read the table's sequence only through PUBLIC's USAGE", () => {
+    const setup = `${UNPROTECT}
+      revoke all on sequence ${sequence} from public, anon, authenticated;
+      grant select on sequence ${sequence} to anon, authenticated;
+      grant usage on sequence ${sequence} to public;`;
+    expect(() => asOwner("select 1", `${setup}\n${migrationSql}`)).toThrow(
+      new RegExp(`ERROR:\\s+P0001: revoking USAGE on ${sequence} would stop a role reading it`),
+    );
+  });
+
+  it("finishes for an owner that has given up its own write privileges", () => {
+    const setup = `${GIVE_TO_OWNER}\n${UNPROTECT}
+      revoke all on processed_bills from tracker_owner, public, anon, authenticated;
+      grant select on processed_bills to tracker_owner;`;
+    const migrated = `${setup}\nset local role tracker_owner;\n${migrationSql}\nreset role;`;
+    expect(violations(report(migrated))).toEqual([]);
+    for (const role of READ_ROLES) expect(asRole(role, READS, migrated)).toBe(ownerReads());
   });
 
   // REVOKE leaves these grants in place without a warning.

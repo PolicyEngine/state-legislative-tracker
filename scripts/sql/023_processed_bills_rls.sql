@@ -28,30 +28,12 @@ DECLARE
     'Public read processed_bills: permissive r to public using (true) check (none)',
     'Service write processed_bills: permissive * to service_role using (true) check (none)');
 BEGIN
-  -- No other session can change the table's policies between this check and
-  -- the end of the block.
-  LOCK TABLE public.processed_bills IN ACCESS EXCLUSIVE MODE;
-
   SELECT CASE WHEN relforcerowsecurity THEN 'forced' WHEN relrowsecurity THEN 'on' ELSE 'off' END
     INTO row_security
   FROM pg_class WHERE oid = 'public.processed_bills'::regclass;
 
-  -- Compare whole definitions, since a policy can share a name with one of
-  -- these and do something else.
-  SELECT coalesce(string_agg(format('%s: %s %s to %s using (%s) check (%s)',
-      p.polname,
-      CASE WHEN p.polpermissive THEN 'permissive' ELSE 'restrictive' END,
-      p.polcmd,
-      (SELECT string_agg(CASE WHEN r = 0 THEN 'public' ELSE pg_get_userbyid(r)::text END, ', '
-                         ORDER BY pg_get_userbyid(r)::text COLLATE "C")
-       FROM unnest(p.polroles) AS r),
-      coalesce(pg_get_expr(p.polqual, p.polrelid), 'none'),
-      coalesce(pg_get_expr(p.polwithcheck, p.polrelid), 'none')),
-    E'\n' ORDER BY p.polname COLLATE "C"), '')
-    INTO policies
-  FROM pg_policy AS p WHERE p.polrelid = 'public.processed_bills'::regclass;
-
-  IF row_security = 'off' AND policies = '' THEN
+  IF row_security = 'off'
+     AND NOT EXISTS (SELECT FROM pg_policy WHERE polrelid = 'public.processed_bills'::regclass) THEN
     ALTER TABLE public.processed_bills ENABLE ROW LEVEL SECURITY;
 
     CREATE POLICY "Public read processed_bills" ON public.processed_bills
@@ -70,7 +52,27 @@ BEGIN
 
     CREATE POLICY "Deny public delete on processed_bills" ON public.processed_bills
       AS RESTRICTIVE FOR DELETE TO anon, authenticated USING (false);
-  ELSIF row_security <> 'on' OR policies <> own_policies THEN
+
+    row_security := 'on';
+  END IF;
+
+  -- Whether this run created the policies or found them, they must be exactly
+  -- these. Compare whole definitions, since a policy can share a name with one
+  -- of these and do something else.
+  SELECT coalesce(string_agg(format('%s: %s %s to %s using (%s) check (%s)',
+      p.polname,
+      CASE WHEN p.polpermissive THEN 'permissive' ELSE 'restrictive' END,
+      p.polcmd,
+      (SELECT string_agg(CASE WHEN r = 0 THEN 'public' ELSE quote_ident(pg_get_userbyid(r)) END, ', '
+                         ORDER BY pg_get_userbyid(r)::text COLLATE "C")
+       FROM unnest(p.polroles) AS r),
+      coalesce(pg_get_expr(p.polqual, p.polrelid), 'none'),
+      coalesce(pg_get_expr(p.polwithcheck, p.polrelid), 'none')),
+    E'\n' ORDER BY p.polname COLLATE "C"), '')
+    INTO policies
+  FROM pg_policy AS p WHERE p.polrelid = 'public.processed_bills'::regclass;
+
+  IF row_security <> 'on' OR policies <> own_policies THEN
     RAISE EXCEPTION 'processed_bills has row level security % and policies this migration did not expect: %',
         row_security, coalesce(nullif(policies, ''), 'none')
       USING HINT = 'It starts from row level security off and no policies, or from exactly the policies it creates. Work out who relies on what is there before changing it.';
@@ -84,6 +86,7 @@ BEGIN
 
   -- A sequence the table doesn't own may number another table's rows. Leave
   -- SELECT alone here too: it can't move the sequence, and a view may read it.
+  -- USAGE alone also shows the last value, so stop if that is all a role has.
   FOR seq IN
     SELECT d.objid::regclass
     FROM pg_depend AS d
@@ -93,6 +96,15 @@ BEGIN
       AND d.refobjid = 'public.processed_bills'::regclass
       AND d.deptype IN ('a', 'i')
   LOOP
+    IF EXISTS (
+      SELECT FROM (VALUES ('public'::name), ('anon'), ('authenticated')) AS readers(reader)
+      WHERE has_sequence_privilege(reader, seq, 'USAGE')
+        AND NOT has_sequence_privilege(reader, seq, 'SELECT')
+    ) THEN
+      RAISE EXCEPTION 'revoking USAGE on % would stop a role reading it', seq
+        USING HINT = 'Grant SELECT on the sequence to every role that holds only USAGE, then run this migration again.';
+    END IF;
+
     EXECUTE format('REVOKE USAGE, UPDATE ON SEQUENCE %s FROM PUBLIC, anon, authenticated', seq);
     EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO service_role', seq);
     relations := relations || seq;
