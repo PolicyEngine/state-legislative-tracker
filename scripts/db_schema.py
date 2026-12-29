@@ -239,7 +239,7 @@ def format_reform_impacts_record(
     It ensures all fields are in the correct format for the frontend.
 
     Args:
-        reform_id: Unique identifier (e.g., "sc-h4216")
+        reform_id: Unique identifier (e.g., "ks-hb2620")
         budgetary_impact: From format_budgetary_impact()
         poverty_impact: From format_poverty_impact()
         child_poverty_impact: From format_poverty_impact()
@@ -284,7 +284,7 @@ from scripts.db_schema import (
 
 # After getting PE API results:
 record = format_reform_impacts_record(
-    reform_id="sc-h4216",
+    reform_id="ks-hb2620",
     budgetary_impact=format_budgetary_impact(
         state_revenue_impact=-967884160,
     ),
