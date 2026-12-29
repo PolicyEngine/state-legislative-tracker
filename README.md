@@ -118,7 +118,85 @@ scripts/sql/001_create_tables.sql
 scripts/sql/002_add_provisions.sql
 scripts/sql/003_add_dataset_hashes.sql
 scripts/sql/005_add_reform_type.sql
+scripts/sql/023_processed_bills_rls.sql
 ```
+
+#### Before running 023
+
+`023_processed_bills_rls.sql` turns on row level security for
+`processed_bills` and leaves `anon` and `authenticated` able to read it but not
+change it. First confirm that the `SUPABASE_KEY` secret holds the Supabase
+service role key. If it doesn't, the scripts lose their writes as soon as 023
+runs.
+
+023 runs as one statement. If it stops, it changes nothing. It stops if:
+
+- **row level security or the policies aren't as it expects.** It starts from
+  row level security off and no policies, or from row level security on and
+  exactly the policies it creates, so it's safe to run again. Row level
+  security must not be forced in either. Turning it on brings any waiting
+  policy into force, and 023's public read policy can show a role more rows
+  than an existing policy allows;
+- **a view on the table belongs to a role that the current role can't act
+  for**, even a read-only view;
+- **`anon` or `authenticated` would still hold a privilege other than `SELECT`**
+  on the table or a view, or could still use the table's ID sequence, because
+  another role granted it or they inherit it. Remove that grant, as the role
+  that made it, or that membership;
+- **`PUBLIC`, `anon` or `authenticated` has `USAGE` on the table's ID sequence
+  but not `SELECT`.** `USAGE` also shows the last value, and 023 revokes it.
+  Grant that role `SELECT` on the sequence first;
+- **either role has passed on a privilege that 023 revokes.** PostgreSQL then
+  reports `dependent privileges exist`.
+
+To see what it will find, run both of these as the role that will run 023:
+
+```sql
+select c.relrowsecurity, c.relforcerowsecurity, p.policyname, p.permissive,
+  p.roles, p.cmd, p.qual, p.with_check
+from pg_class as c
+left join pg_policies as p on p.schemaname = 'public' and p.tablename = c.relname
+where c.oid = 'public.processed_bills'::regclass;
+```
+
+```sql
+with recursive dependents(oid) as (
+  select 'public.processed_bills'::regclass::oid
+  union
+  select v.oid
+  from dependents as p
+  join pg_depend as d on d.refclassid = 'pg_class'::regclass and d.refobjid = p.oid
+  join pg_rewrite as r on d.classid = 'pg_rewrite'::regclass and r.oid = d.objid
+  join pg_class as v on v.oid = r.ev_class and v.relkind = 'v'
+)
+select v.oid::regclass as view, pg_get_userbyid(v.relowner) as owner,
+  pg_has_role(current_user, v.relowner, 'USAGE') as can_change
+from dependents join pg_class as v using (oid)
+where v.relkind = 'v';
+```
+
+023 doesn't check everything:
+
+- It doesn't look inside functions, or at rules on other tables. Check that no
+  `SECURITY DEFINER` function, trigger or rule that `anon` or `authenticated`
+  can use writes `processed_bills`.
+- A role other than the table's owner or the service key can no longer write
+  the table, even with a grant of its own, unless it bypasses row level
+  security.
+- `anon` and `authenticated` can read every column of `processed_bills`
+  afterwards, even if they could read only some before.
+- It leaves alone any sequence the table doesn't own.
+- It revokes no `SELECT`, but some reads can still fail or return fewer rows: a
+  view that calls `nextval()` or `currval()` on the table's sequence, a view
+  defined with `FOR UPDATE` or `FOR SHARE`, and any session that sets
+  `row_security` to `off`, as `pg_dump` does, unless its role owns the table or
+  bypasses row level security.
+
+Afterwards, check that the site still lists bills and that the next scheduled
+job saves its updates. Run 023 again after creating or recreating a view on the
+table, since a new view starts with the default write grants. If a later
+migration has changed the table's policies, 023 stops, so revoke the new view's
+write grants by hand.
 
 ## Deployment
 
