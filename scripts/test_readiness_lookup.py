@@ -17,6 +17,7 @@ test touches the network. Run with:
 """
 
 import ast
+import io
 import json
 import math
 import sys
@@ -761,3 +762,23 @@ def test_values_format_by_kind():
     assert rl._value(0.9217, "share") == "92.2%"
     assert rl._value(None) == "—"
     assert math.isclose(rl._ratio({"latest": {"value": 2}, "external_value": 4}), 0.5)
+
+
+@pytest.mark.parametrize(
+    ("key", "authorization"),
+    [("sb_secret_x", None), ("old.jwt.key", "Bearer old.jwt.key")],
+)
+def test_only_an_old_supabase_key_goes_in_authorization(monkeypatch, key, authorization):
+    monkeypatch.setenv("SUPABASE_URL", "https://db.example.test")
+    monkeypatch.setenv("SUPABASE_KEY", key)
+    sent = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(request)
+        return io.BytesIO(b'[{"state": "ga"}]')
+
+    monkeypatch.setattr(rl.urllib.request, "urlopen", fake_urlopen)
+
+    assert rl.published_bill_states() == ["GA"]
+    assert sent[0].get_header("Apikey") == key
+    assert sent[0].get_header("Authorization") == authorization

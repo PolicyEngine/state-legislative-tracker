@@ -1437,6 +1437,18 @@ def cut_fixtures(
     }
 
 
+def supabase_key_headers(key: str) -> dict[str, str]:
+    """The headers that carry a Supabase key.
+
+    Supabase takes a new key (``sb_secret_...``) in ``apikey`` only. An old key
+    is a JWT and also goes in ``Authorization``.
+    """
+    headers = {"apikey": key}
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
 def published_bill_states() -> list[str]:
     """States of the published bills, from Supabase (read only)."""
     env = dict(os.environ)
@@ -1456,11 +1468,7 @@ def published_bill_states() -> list[str]:
     )
     request = urllib.request.Request(
         f"{url.rstrip('/')}/rest/v1/research?{query}",
-        headers={
-            "apikey": key,
-            "Authorization": f"Bearer {key}",
-            "User-Agent": USER_AGENT,
-        },
+        headers={**supabase_key_headers(key), "User-Agent": USER_AGENT},
     )
     with urllib.request.urlopen(request, timeout=60) as response:
         rows = json.load(response)

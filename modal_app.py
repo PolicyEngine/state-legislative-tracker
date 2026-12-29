@@ -65,6 +65,30 @@ image = (
 )
 
 
+def is_site_file(path, dist_path):
+    """Whether ``path`` is a file inside the built site, once ``..`` and links resolve."""
+    import os
+
+    try:
+        site = os.path.realpath(dist_path)
+        resolved = os.path.realpath(path)
+    except ValueError:  # a null byte
+        return False
+    return resolved.startswith(site + os.sep) and os.path.isfile(path)
+
+
+def supabase_key_headers(key):
+    """The headers that carry a Supabase key.
+
+    Supabase takes a new key (``sb_secret_...``) in ``apikey`` only. An old key
+    is a JWT and also goes in ``Authorization``.
+    """
+    headers = {"apikey": key}
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
 @app.function(
     image=image,
     secrets=[modal.Secret.from_name(RUNTIME_SECRET_NAME)],
@@ -128,8 +152,7 @@ def web():
         response = await http_client.post(
             f"{supabase_url}/rest/v1/bill_analysis_requests",
             headers={
-                "apikey": supabase_key,
-                "Authorization": f"Bearer {supabase_key}",
+                **supabase_key_headers(supabase_key),
                 "Content-Type": "application/json",
                 "Prefer": "return=representation",
             },
@@ -229,8 +252,8 @@ def web():
         """Serve the SPA with proper 404s for invalid routes."""
         file_path = f"{dist_path}/{full_path}"
 
-        # If it's a file that exists, serve it
-        if os.path.isfile(file_path):
+        # If it's a file of the site that exists, serve it
+        if is_site_file(file_path, dist_path):
             return FileResponse(file_path)
 
         # Check for pre-rendered directory page (e.g. /GA or /GA/ga-sb168).
@@ -245,7 +268,7 @@ def web():
             norm_parts[0] = norm_parts[0].upper()
             prerender_candidates.append(f"{dist_path}/{'/'.join(norm_parts)}/index.html")
         for candidate in prerender_candidates:
-            if os.path.isfile(candidate):
+            if is_site_file(candidate, dist_path):
                 return FileResponse(candidate)
 
         # Root path — serve homepage
