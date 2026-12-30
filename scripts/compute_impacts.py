@@ -11,7 +11,7 @@ Methodology matches:
 - policyengine-api/tests/unit/endpoints/economy/test_compare.py (winners/losers buckets)
 
 Usage:
-    python scripts/compute_impacts.py --reform-id sc-h4216
+    python scripts/compute_impacts.py --reform-id ks-hb2620
     python scripts/compute_impacts.py --list
     python scripts/compute_impacts.py --force --reform-id ut-sb60
 """
@@ -397,7 +397,6 @@ def get_builtin_reform(reform_name: str):
         "ut_hb210": "policyengine_us.reforms.states.ut.ut_hb210",
         "va_hb979": "policyengine_us.reforms.states.va.hb979.va_hb979_reform",
         "ny_s04487_newborn_credit": "policyengine_us.reforms.states.ny.s04487.ny_s04487_newborn_credit",
-        "sc_h4216": "policyengine_us.reforms.states.sc.h4216.sc_h4216",
     }
 
     if reform_name not in builtin_reforms:
@@ -1227,7 +1226,7 @@ Examples:
     python scripts/compute_impacts.py --list
 
     # Compute impacts for a specific reform
-    python scripts/compute_impacts.py --reform-id sc-h4216
+    python scripts/compute_impacts.py --reform-id ks-hb2620
 
     # Force recomputation
     python scripts/compute_impacts.py --force --reform-id ut-sb60
@@ -1236,7 +1235,7 @@ Examples:
     parser.add_argument(
         "--reform-id",
         type=str,
-        help="Only process a specific reform ID (e.g., 'sc-h4216')"
+        help="Only process a specific reform ID (e.g., 'ks-hb2620')"
     )
     parser.add_argument(
         "--force",
