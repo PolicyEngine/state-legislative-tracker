@@ -10,6 +10,16 @@ name: Publish Bill on PR Merge
 # publishes any merged bill-review PR by number:
 #
 #   gh workflow run publish-bill.yml -f pr=215
+#
+# Once the bill is published, the `report` job makes its App v3 report
+# (scripts/report_on_publish.py: score_via_api.py --write for the years the
+# stored row holds), unless the bill already has one from /encode-bill. It
+# runs beside the deploy and never holds it up, and a report that isn't made
+# leaves the bill published. The `comment` job, which holds no API or
+# Supabase secret, posts the result on the review PR either way: the
+# report's link and each year's revenue change beside the reviewed one, or
+# why the report wasn't made and how to make it. Running this workflow
+# again for the PR makes a missing report and changes nothing else.
 on:
   pull_request:
     types: [closed]
@@ -48,6 +58,10 @@ jobs:
       contains(github.event.pull_request.labels.*.name, 'bill-review') &&
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    outputs:
+      reform_id: ${{ steps.pr.outputs.reform_id }}
+      pr_number: ${{ steps.pr.outputs.pr_number }}
+      pr_url: ${{ steps.pr.outputs.pr_url }}
     steps:
       # The branch name comes from the PR, and this job holds secrets, so it
       # reaches the shell and Python only through environment variables,
@@ -65,6 +79,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           INPUT_PR: ${{ inputs.pr }}
           BRANCH: ${{ github.head_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           MERGED_AT: ${{ github.event.pull_request.merged_at }}
         run: |
@@ -79,6 +94,7 @@ jobs:
               echo "::error::PR #$INPUT_PR is not a merged bill-review PR into main"
               exit 1
             fi
+            PR_NUMBER="$INPUT_PR"
             BRANCH=$(jq -r .head.ref "$RUNNER_TEMP/pr.json")
             PR_URL=$(jq -r .html_url "$RUNNER_TEMP/pr.json")
             MERGED_AT=$(jq -r .merged_at "$RUNNER_TEMP/pr.json")
@@ -95,6 +111,7 @@ jobs:
           fi
           {
             echo "reform_id=$REFORM_ID"
+            echo "pr_number=$PR_NUMBER"
             echo "pr_url=$PR_URL"
             echo "merged_at=$MERGED_AT"
           } >> "$GITHUB_OUTPUT"
@@ -176,3 +193,106 @@ jobs:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
         run: modal deploy modal_app.py
+
+  # The bill's App v3 report (docs/APP_V3_BILL_CONTRACT.md, section 4). It
+  # needs only the publish, so the deploy doesn't wait for scoring, which can
+  # take an hour a year. It joins score-via-api.yml's group, so it never
+  # saves a team report for a bill at the same time as a run of that
+  # workflow. GitHub keeps one waiting run per group and cancels an older
+  # waiting one, so when several bills merge while a score runs, a report
+  # job can be cancelled before it starts; the comment job then says so.
+  # Its token reads the repository only: the comment job writes the PR.
+  report:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 180  # each year's economy run is polled for up to an hour
+    permissions:
+      contents: read
+    concurrency:
+      group: score-via-api
+      cancel-in-progress: false
+    outputs:
+      summary: ${{ steps.summary.outputs.summary }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # As score-via-api.yml installs for score: policyengine-us reads current
+      # law for a bill with no stored baseline_params.
+      - name: Install dependencies
+        run: pip install requests supabase python-dotenv numpy pyyaml policyengine-us
+
+      # API v1 production's credential, the one every team report of the
+      # tracker's belongs to. TRACKER_REPORT_API chooses the API, as on a
+      # score-via-api.yml production run.
+      - name: Make the App v3 report
+        env:
+          PUBLIC_API_CLIENT_ID: ${{ secrets.PUBLIC_API_CLIENT_ID }}
+          PUBLIC_API_CLIENT_SECRET: ${{ secrets.PUBLIC_API_CLIENT_SECRET }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          TRACKER_REPORT_API: ${{ vars.TRACKER_REPORT_API }}
+          REFORM_ID: ${{ needs.publish.outputs.reform_id }}
+          PR_NUMBER: ${{ needs.publish.outputs.pr_number }}
+        run: |
+          python scripts/report_on_publish.py --reform-id "$REFORM_ID" \
+            --pr "$PR_NUMBER" --summary "$RUNNER_TEMP/report.md"
+
+      # After a failure too, so the comment says why.
+      - name: Pass the summary on
+        id: summary
+        if: success() || failure()
+        run: |
+          [ -s "$RUNNER_TEMP/report.md" ] || exit 0
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "summary<<REPORT_SUMMARY_END"
+            cat "$RUNNER_TEMP/report.md"
+            echo "REPORT_SUMMARY_END"
+          } >> "$GITHUB_OUTPUT"
+
+  # Posts the report job's result on the review PR, or, when that job wrote
+  # none (cancelled while waiting, timed out, or stopped before its summary),
+  # how it ended and how to make the report. No API or Supabase secret here.
+  comment:
+    needs: [publish, report]
+    if: always() && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment on the review PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.publish.outputs.pr_number }}
+          REFORM_ID: ${{ needs.publish.outputs.reform_id }}
+          SUMMARY: ${{ needs.report.outputs.summary }}
+          RESULT: ${{ needs.report.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$SUMMARY" ]; then
+            printf '%s\n' "$SUMMARY" > "$RUNNER_TEMP/comment.md"
+          else
+            {
+              echo "### App v3 report for \`$REFORM_ID\`"
+              echo
+              echo "Not made: the report job ended \`$RESULT\` without a result."
+              echo "When it is \`cancelled\`, it usually waited behind another score and"
+              echo "a later one took its place."
+              echo
+              echo "To make it, run publish-bill.yml again for this PR"
+              echo "(\`gh workflow run publish-bill.yml -f pr=$PR_NUMBER\`): publishing again"
+              echo "changes nothing, and its report job then makes the report."
+            } > "$RUNNER_TEMP/comment.md"
+          fi
+          printf '\n[Run](%s)\n' "$RUN_URL" >> "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
